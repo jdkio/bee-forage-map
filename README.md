@@ -1,0 +1,46 @@
+# Fort Wayne pollinator landscape
+
+This project starts by collecting **evidence layers** about the landscape. It
+does not yet claim that a mapped grass polygon is flower-rich habitat.
+
+The initial study area is a 10-mile radius around an approximate Fort Wayne
+city center. Edit `config.json` to change the center, radius, or CDL year.
+
+## Setup
+
+Use Jeff's shared Python environment:
+
+```bash
+~/.openclaw/shared/venv/bin/python -m pip install -r requirements.txt
+```
+
+## Acquire data
+
+```bash
+~/.openclaw/shared/venv/bin/python bees.py area
+~/.openclaw/shared/venv/bin/python bees.py fetch-osm
+~/.openclaw/shared/venv/bin/python bees.py fetch-cdl
+~/.openclaw/shared/venv/bin/python bees.py preview
+```
+
+`fetch-osm` downloads separate GeoJSON layers for roads, mapped land use,
+natural features, and selected managed green spaces. OSM completeness varies,
+so missing features mean "not mapped here," not "absent from the landscape."
+The requests are tiled (controlled by `osm_tiles_per_side`) to stay within the
+resource limits of public Overpass servers, and failed requests are retried on
+multiple community endpoints.
+
+`fetch-cdl` requests a clipped GeoTIFF from the USDA NASS Cropland Data Layer.
+It records the request and download URLs alongside the raster.
+CropScape creates clips on demand and can be slow; rerunning the command is safe
+if the public service times out.
+
+Generated data and previews live under `data/` and `outputs/`; they are ignored
+by Git because they can be regenerated.
+
+## Intended next source
+
+Add USGS Annual NLCD as the broad-cover backbone. Keep its 30 m classes as a
+source layer, then combine evidence into a separate derived classification with
+confidence and provenance. High-resolution aerial imagery and field visits can
+later correct that derived layer without rewriting the source data.

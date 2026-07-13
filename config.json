@@ -1,0 +1,11 @@
+{
+  "name": "Fort Wayne pollinator landscape",
+  "center": {
+    "latitude": 41.0793,
+    "longitude": -85.1394,
+    "description": "Approximate center of Fort Wayne; replace with the desired study center"
+  },
+  "radius_miles": 10.0,
+  "osm_tiles_per_side": 4,
+  "cdl_year": 2025
+}

@@ -1,0 +1,5 @@
+data/
+outputs/
+*.egg-info/
+__pycache__/
+

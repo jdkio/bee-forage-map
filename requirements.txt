@@ -1,0 +1,10 @@
+contextily
+geopandas
+matplotlib
+osm2geojson
+pyogrio
+pyproj
+rasterio
+requests
+shapely
+
