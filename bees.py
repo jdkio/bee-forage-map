@@ -133,41 +133,105 @@ def fetch_osm(config, force=False):
 
 
 def fetch_cdl(config):
-    """Request a clipped USDA Cropland Data Layer GeoTIFF.
-
-    CropScape expects its bounding box in the CONUS Albers CRS (EPSG:5070).
-    """
+    """Download a county CDL raster, then crop it locally to the study area."""
     area = study_area(config)
     save_study_area(area)
-    west, south, east, north = area.total_bounds
-    transform = Transformer.from_crs("EPSG:4326", "EPSG:5070", always_xy=True)
-    x1, y1 = transform.transform(west, south)
-    x2, y2 = transform.transform(east, north)
-    params = {
-        "year": config["cdl_year"],
-        "bbox": f"{min(x1, x2)},{min(y1, y2)},{max(x1, x2)},{max(y1, y2)}",
-    }
-    service = "https://nassgeodata.gmu.edu/axis2/services/CDLService/GetCDLFile"
-    print(f"Requesting USDA CDL {config['cdl_year']} clip ...", flush=True)
-    response = requests.get(service, params=params, timeout=180)
+    DATA.mkdir(exist_ok=True)
+    year = config["cdl_year"]
+    fips = config.get("cdl_fips", "18003")
+    file_url = (
+        "https://nassgeodata.gmu.edu/webservice/nass_data_cache/byfips/"
+        f"CDL_{year}_{fips}.tif"
+    )
+    print(f"Downloading USDA CDL {year} for county FIPS {fips} ...", flush=True)
+    response = requests.get(file_url, timeout=180)
     response.raise_for_status()
-    match = re.search(r"<returnURL>\s*(.*?)\s*</returnURL>", response.text)
-    if not match:
-        raise RuntimeError(f"CropScape did not return a file URL: {response.text[:500]}")
-    file_url = match.group(1).replace("http://", "https://")
-    raster = requests.get(file_url, timeout=180)
-    raster.raise_for_status()
-    path = DATA / f"cdl_{config['cdl_year']}.tif"
-    path.write_bytes(raster.content)
+    source_path = DATA / f"cdl_{year}_{fips}_county.tif"
+    source_path.write_bytes(response.content)
+    path = DATA / f"cdl_{year}.tif"
+    with rasterio.open(source_path) as source:
+        projected_area = area.to_crs(source.crs)
+        clipped, clipped_transform = mask(source, projected_area.geometry, crop=True, nodata=0)
+        profile = source.profile.copy()
+        profile.update(
+            height=clipped.shape[1], width=clipped.shape[2],
+            transform=clipped_transform, nodata=0, compress="deflate",
+        )
+        colormap = source.colormap(1)
+        with rasterio.open(path, "w", **profile) as destination:
+            destination.write(clipped)
+            destination.write_colormap(1, colormap)
+    source_path.unlink()
+
+    flat = clipped[0]
+    counts = pd.Series(flat[flat != 0]).value_counts().sort_index()
+    pixel_area_ha = abs(profile["transform"].a * profile["transform"].e) / 10000
+    summary = pd.DataFrame({"class_code": counts.index, "pixels": counts.values})
+    summary["class_name"] = summary["class_code"].map(
+        lambda code: CDL_CLASSES.get(code, f"CDL class {code}")
+    )
+    summary["area_hectares"] = summary["pixels"] * pixel_area_ha
+    summary["percent"] = 100 * summary["pixels"] / summary["pixels"].sum()
+    summary.to_csv(DATA / f"cdl_{year}_summary.csv", index=False)
     metadata = {
         "source": "USDA NASS Cropland Data Layer via CropScape",
-        "year": config["cdl_year"],
-        "service_request": response.url,
+        "year": year,
+        "county_fips": fips,
         "download_url": file_url,
         "retrieved_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    (DATA / f"cdl_{config['cdl_year']}.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    print(f"Saved {path} ({len(raster.content) / 1e6:.1f} MB)")
+    (DATA / f"cdl_{year}.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    print(f"Saved {path} ({len(response.content) / 1e6:.1f} MB downloaded)")
+
+
+CDL_CLASSES = {
+    1: "Corn", 5: "Soybeans", 13: "Popcorn corn", 24: "Winter wheat",
+    26: "Dbl crop winter wheat/soybeans", 27: "Rye", 28: "Oats",
+    36: "Alfalfa", 37: "Other hay/non-alfalfa", 48: "Watermelons",
+    61: "Fallow/idle cropland", 111: "Open water",
+    121: "Developed, open space", 122: "Developed, low intensity",
+    123: "Developed, medium intensity", 124: "Developed, high intensity",
+    131: "Barren", 141: "Deciduous forest", 142: "Evergreen forest",
+    143: "Mixed forest", 152: "Shrubland", 176: "Grassland/pasture",
+    190: "Woody wetlands", 195: "Herbaceous wetlands",
+}
+
+
+def make_cdl_preview(config):
+    year = config["cdl_year"]
+    path = DATA / f"cdl_{year}.tif"
+    if not path.exists():
+        raise FileNotFoundError(f"Run fetch-cdl first; missing {path}")
+    with rasterio.open(path) as source:
+        values = source.read(1)
+        bounds = source.bounds
+        crs = source.crs
+        colormap = source.colormap(1)
+    rgba = np.zeros((*values.shape, 4), dtype=np.uint8)
+    for code in np.unique(values):
+        rgba[values == code] = colormap.get(int(code), (0, 0, 0, 0))
+    rgba[values == 0, 3] = 0
+    fig, ax = plt.subplots(figsize=(12, 12))
+    ax.imshow(
+        rgba, extent=(bounds.left, bounds.right, bounds.bottom, bounds.top),
+        origin="upper",
+    )
+    study_area(config).to_crs(crs).boundary.plot(ax=ax, color="#111111", linewidth=1.0)
+    counts = pd.Series(values[values != 0].ravel()).value_counts()
+    handles = [
+        plt.Line2D(
+            [0], [0], marker="s", linestyle="", color=np.array(colormap[int(code)]) / 255,
+            label=CDL_CLASSES.get(int(code), f"CDL class {code}"), markersize=8,
+        )
+        for code in counts.index[:12]
+    ]
+    ax.legend(handles=handles, loc="lower left", fontsize=8, framealpha=0.9)
+    ax.set_title(f"Fort Wayne study area — USDA Cropland Data Layer {year}")
+    ax.set_axis_off()
+    OUTPUTS.mkdir(exist_ok=True)
+    output = OUTPUTS / f"cdl_{year}_preview.png"
+    fig.savefig(output, dpi=180, bbox_inches="tight")
+    print(f"Saved {output}")
 
 
 def fetch_nlcd(config):
@@ -341,7 +405,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "command",
-        choices=["area", "fetch-osm", "fetch-cdl", "fetch-nlcd", "preview", "preview-nlcd"],
+        choices=[
+            "area", "fetch-osm", "fetch-cdl", "fetch-nlcd",
+            "preview", "preview-cdl", "preview-nlcd",
+        ],
     )
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
     parser.add_argument("--radius-miles", type=float, help="Override the configured radius")
@@ -363,6 +430,8 @@ def main():
         fetch_nlcd(config)
     elif args.command == "preview":
         make_preview(config)
+    elif args.command == "preview-cdl":
+        make_cdl_preview(config)
     elif args.command == "preview-nlcd":
         make_nlcd_preview(config)
 

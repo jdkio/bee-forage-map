@@ -22,6 +22,7 @@ Use Jeff's shared Python environment:
 ~/.openclaw/shared/venv/bin/python bees.py fetch-nlcd
 ~/.openclaw/shared/venv/bin/python bees.py preview-nlcd
 ~/.openclaw/shared/venv/bin/python bees.py fetch-cdl
+~/.openclaw/shared/venv/bin/python bees.py preview-cdl
 ~/.openclaw/shared/venv/bin/python bees.py preview
 ```
 
@@ -32,10 +33,10 @@ The requests are tiled (controlled by `osm_tiles_per_side`) to stay within the
 resource limits of public Overpass servers, and failed requests are retried on
 multiple community endpoints.
 
-`fetch-cdl` requests a clipped GeoTIFF from the USDA NASS Cropland Data Layer.
-It records the request and download URLs alongside the raster.
-CropScape creates clips on demand and can be slow; rerunning the command is safe
-if the public service times out.
+`fetch-cdl` downloads the cached Allen County (FIPS 18003) GeoTIFF from the USDA
+NASS Cropland Data Layer and crops it locally to the study circle. This avoids
+the slower on-demand clipping service. Change `cdl_fips` if the study area moves
+outside Allen County. The exact download URL is recorded alongside the raster.
 
 `fetch-nlcd` uses the USGS Annual NLCD Web Coverage Service to retrieve the
 actual 30 m class values for the configured year. It clips the result to the
