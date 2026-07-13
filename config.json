@@ -6,7 +6,7 @@
     "description": "Approximate center of Fort Wayne; replace with the desired study center"
   },
   "radius_miles": 10.0,
-  "osm_tiles_per_side": 4,
+  "osm_tiles_per_side": 6,
   "nlcd_year": 2025,
   "cdl_year": 2025,
   "cdl_fips": "18003"

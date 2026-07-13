@@ -2,6 +2,7 @@
 """Acquire raw landscape evidence layers for the Fort Wayne bee-map project."""
 
 import argparse
+import hashlib
 import json
 import re
 import time
@@ -17,7 +18,10 @@ import rasterio
 import requests
 from matplotlib.colors import BoundaryNorm, ListedColormap
 from pyproj import Transformer
+from rasterio.features import rasterize
 from rasterio.mask import mask
+from rasterio.transform import from_origin
+from rasterio.warp import Resampling, reproject
 from shapely.geometry import Point
 
 
@@ -31,7 +35,7 @@ OVERPASS_URLS = [
 ]
 
 OSM_QUERIES = {
-    "roads": 'wr["highway"]({bbox});',
+    "roads": 'way["highway"]({bbox});',
     "landuse": 'wr["landuse"]({bbox});',
     "natural": 'wr["natural"]({bbox});',
     "managed_green": (
@@ -85,7 +89,7 @@ def overpass_query(query, attempts=4):
     raise RuntimeError(f"Overpass request failed after {attempts} attempts: {error}")
 
 
-def fetch_osm(config, force=False):
+def fetch_osm(config, force=False, selected_layer=None):
     area = study_area(config)
     save_study_area(area)
     west, south, east, north = area.total_bounds
@@ -94,7 +98,10 @@ def fetch_osm(config, force=False):
     lon_edges = [west + (east - west) * i / tiles_per_side for i in range(tiles_per_side + 1)]
     lat_edges = [south + (north - south) * i / tiles_per_side for i in range(tiles_per_side + 1)]
 
-    for name, body in OSM_QUERIES.items():
+    queries = OSM_QUERIES.items()
+    if selected_layer:
+        queries = [(selected_layer, OSM_QUERIES[selected_layer])]
+    for name, body in queries:
         destination = DATA / f"osm_{name}.geojson"
         if destination.exists() and not force:
             print(f"Skipping OSM {name}; {destination.name} already exists")
@@ -109,13 +116,28 @@ def fetch_osm(config, force=False):
                     f"{lat_edges[row + 1]},{lon_edges[column + 1]}"
                 )
                 query = f"[out:json][timeout:180];({body.format(bbox=bbox)});out geom;"
-                raw, endpoint = overpass_query(query)
+                cache_dir = DATA / "osm_tile_cache" / name
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                cache_key = hashlib.sha256(query.encode()).hexdigest()[:16]
+                cache_path = cache_dir / f"{cache_key}.json"
+                if cache_path.exists():
+                    cached = json.loads(cache_path.read_text())
+                    raw = cached["response"]
+                    endpoint = cached["endpoint"]
+                    status = "cached"
+                else:
+                    raw, endpoint = overpass_query(query)
+                    cache_path.write_text(json.dumps({"endpoint": endpoint, "response": raw}))
+                    status = "downloaded"
                 endpoints.add(endpoint)
                 geojson = osm2geojson.json2geojson(raw)
                 piece = gpd.GeoDataFrame.from_features(geojson["features"], crs="EPSG:4326")
                 if not piece.empty:
                     pieces.append(piece)
-                print(f"  tile {row * tiles_per_side + column + 1}/{tiles_per_side ** 2}", flush=True)
+                print(
+                    f"  tile {row * tiles_per_side + column + 1}/{tiles_per_side ** 2} "
+                    f"({status})", flush=True,
+                )
                 time.sleep(0.5)
         layer = gpd.GeoDataFrame(
             pd.concat(pieces, ignore_index=True) if pieces else [], crs="EPSG:4326"
@@ -230,6 +252,212 @@ def make_cdl_preview(config):
     ax.set_axis_off()
     OUTPUTS.mkdir(exist_ok=True)
     output = OUTPUTS / f"cdl_{year}_preview.png"
+    fig.savefig(output, dpi=180, bbox_inches="tight")
+    print(f"Saved {output}")
+
+
+TRUTH_CLASSES = {
+    11: ("Water", "#466b9f"),
+    21: ("Developed, open space", "#dec5c5"),
+    22: ("Developed, low intensity", "#d99282"),
+    23: ("Developed, medium intensity", "#eb0000"),
+    24: ("Developed, high intensity", "#ab0000"),
+    31: ("Barren land", "#b3ac9f"),
+    41: ("Deciduous forest", "#68ab5f"),
+    42: ("Evergreen forest", "#1c5f2c"),
+    43: ("Mixed forest", "#b5c58f"),
+    52: ("Shrub/scrub", "#ccb879"),
+    71: ("Grassland/herbaceous", "#dfdfc2"),
+    81: ("Pasture/hay", "#dcd939"),
+    82: ("Cultivated crop, unspecified", "#ab6c28"),
+    90: ("Woody wetlands", "#b8d9eb"),
+    95: ("Herbaceous wetlands", "#6c9fb8"),
+    201: ("Corn", "#ffd400"),
+    205: ("Soybeans", "#267300"),
+    213: ("Popcorn corn", "#e8b900"),
+    224: ("Winter wheat", "#a87000"),
+    226: ("Winter wheat/soybeans", "#d69ebc"),
+    227: ("Rye", "#a15889"),
+    228: ("Oats", "#73004c"),
+    236: ("Alfalfa", "#ffa8e3"),
+    237: ("Other hay", "#a5f58d"),
+    248: ("Watermelons", "#ff6666"),
+    261: ("Fallow/idle cropland", "#b3b3b3"),
+    300: ("Major road", "#292929"),
+    301: ("Local road", "#666666"),
+    302: ("Track/path/service road", "#9a9a9a"),
+}
+
+CDL_CROP_CODES = {1, 5, 13, 24, 26, 27, 28, 36, 37, 48, 61}
+CDL_TO_TRUTH = {code: 200 + code for code in CDL_CROP_CODES}
+ROAD_MAJOR = {"motorway", "trunk", "primary", "secondary"}
+ROAD_MINOR = {"tertiary", "residential", "unclassified", "living_street"}
+
+
+def parse_tags(value):
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        return {}
+    try:
+        return json.loads(value.replace("'", '"'))
+    except json.JSONDecodeError:
+        return {}
+
+
+def write_raster(path, array, transform, crs, nodata, dtype=None):
+    profile = {
+        "driver": "GTiff", "height": array.shape[0], "width": array.shape[1],
+        "count": 1, "dtype": dtype or array.dtype, "crs": crs,
+        "transform": transform, "nodata": nodata, "compress": "deflate",
+    }
+    with rasterio.open(path, "w", **profile) as destination:
+        destination.write(array, 1)
+
+
+def build_truth(config):
+    """Fuse source evidence without applying ecological-resource scores."""
+    year = config["nlcd_year"]
+    nlcd_path = DATA / f"nlcd_{year}.tif"
+    cdl_path = DATA / f"cdl_{config['cdl_year']}.tif"
+    for path in [nlcd_path, cdl_path, DATA / "osm_roads.geojson", DATA / "osm_natural.geojson"]:
+        if not path.exists():
+            raise FileNotFoundError(f"Missing source layer: {path}")
+
+    area = study_area(config).to_crs("EPSG:5070")
+    west, south, east, north = area.total_bounds
+    resolution = 10
+    width = int(np.ceil((east - west) / resolution))
+    height = int(np.ceil((north - south) / resolution))
+    transform = from_origin(west, north, resolution, resolution)
+    shape = (height, width)
+
+    def resample(path, nodata):
+        output = np.full(shape, nodata, dtype=np.uint16)
+        with rasterio.open(path) as source:
+            reproject(
+                source=source.read(1), destination=output,
+                src_transform=source.transform, src_crs=source.crs,
+                src_nodata=source.nodata, dst_transform=transform,
+                dst_crs="EPSG:5070", dst_nodata=nodata,
+                resampling=Resampling.nearest,
+            )
+        return output
+
+    nlcd = resample(nlcd_path, 250)
+    cdl = resample(cdl_path, 0)
+    inside = rasterize(
+        [(area.geometry.iloc[0], 1)], out_shape=shape, transform=transform,
+        fill=0, dtype=np.uint8,
+    ).astype(bool)
+    truth = nlcd.copy()
+    truth[~inside] = 0
+    confidence = np.where(inside & (nlcd != 250), 2, 0).astype(np.uint8)
+    sources = np.where(inside & (nlcd != 250), 1, 0).astype(np.uint8)
+    conflicts = np.zeros(shape, dtype=np.uint8)
+
+    cdl_crop = np.isin(cdl, list(CDL_CROP_CODES)) & inside
+    nlcd_ag = np.isin(nlcd, [81, 82])
+    for cdl_code, truth_code in CDL_TO_TRUTH.items():
+        truth[(cdl == cdl_code) & cdl_crop] = truth_code
+    sources[cdl_crop] |= 2
+    confidence[cdl_crop & nlcd_ag] = 3
+    confidence[cdl_crop & ~nlcd_ag] = 1
+    conflicts[cdl_crop & ~nlcd_ag] |= 1
+    nlcd_crop_cdl_nonag = (nlcd == 82) & ~cdl_crop & inside
+    conflicts[nlcd_crop_cdl_nonag] |= 2
+    confidence[nlcd_crop_cdl_nonag] = 1
+    sources[nlcd_crop_cdl_nonag] |= 2
+
+    roads = gpd.read_file(DATA / "osm_roads.geojson").to_crs("EPSG:5070")
+    roads = roads[roads.geometry.geom_type.isin(["LineString", "MultiLineString"])]
+    road_shapes = {300: [], 301: [], 302: []}
+    widths = {300: 8, 301: 5, 302: 2}
+    for row in roads.itertuples():
+        highway = parse_tags(row.tags).get("highway", "")
+        code = 300 if highway in ROAD_MAJOR else 301 if highway in ROAD_MINOR else 302
+        road_shapes[code].append(row.geometry.buffer(widths[code]))
+    for code in [302, 301, 300]:
+        mask_values = rasterize(
+            [(geometry, 1) for geometry in road_shapes[code]], out_shape=shape,
+            transform=transform, fill=0, all_touched=True, dtype=np.uint8,
+        ).astype(bool) & inside
+        conflicts[mask_values & np.isin(truth, [11, 90, 95])] |= 8
+        truth[mask_values] = code
+        confidence[mask_values] = 2  # location high; buffered physical width estimated
+        sources[mask_values] |= 4
+
+    natural = gpd.read_file(DATA / "osm_natural.geojson").to_crs("EPSG:5070")
+    water_geometries = []
+    for row in natural.itertuples():
+        tags = parse_tags(row.tags)
+        if tags.get("natural") == "water" and row.geometry.geom_type in ["Polygon", "MultiPolygon"]:
+            water_geometries.append(row.geometry)
+    water = rasterize(
+        [(geometry, 1) for geometry in water_geometries], out_shape=shape,
+        transform=transform, fill=0, all_touched=True, dtype=np.uint8,
+    ).astype(bool) & inside
+    conflicts[water & ~np.isin(truth, [11, 90, 95])] |= 4
+    truth[water] = 11
+    confidence[water] = 3
+    sources[water] |= 8
+
+    OUTPUTS.mkdir(exist_ok=True)
+    write_raster(OUTPUTS / "truth_cover.tif", truth.astype(np.uint16), transform, "EPSG:5070", 0)
+    write_raster(OUTPUTS / "truth_confidence.tif", confidence, transform, "EPSG:5070", 0)
+    write_raster(OUTPUTS / "truth_sources.tif", sources, transform, "EPSG:5070", 0)
+    write_raster(OUTPUTS / "truth_conflicts.tif", conflicts, transform, "EPSG:5070", 0)
+    metadata = {
+        "integration_grid_m": 10,
+        "warning": "A 10 m integration grid does not increase the native 30 m resolution of NLCD/CDL.",
+        "source_bits": {"1": "NLCD", "2": "CDL", "4": "OSM roads", "8": "OSM water"},
+        "conflict_bits": {
+            "1": "CDL crop but NLCD non-agricultural", "2": "NLCD crop but CDL non-crop",
+            "4": "OSM water but prior cover non-water/non-wetland",
+            "8": "OSM road intersects water or wetland",
+        },
+        "confidence": {"1": "low/conflict", "2": "medium", "3": "high agreement or strong geometry"},
+        "road_note": "OSM locations are strong; road widths are estimates by highway class.",
+    }
+    (OUTPUTS / "truth_info.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    print(f"Saved fused rasters and metadata under {OUTPUTS}")
+
+
+def make_truth_preview(config):
+    cover_path = OUTPUTS / "truth_cover.tif"
+    conflict_path = OUTPUTS / "truth_conflicts.tif"
+    if not cover_path.exists():
+        raise FileNotFoundError("Run build-truth first")
+    with rasterio.open(cover_path) as source:
+        cover = source.read(1)
+        bounds = source.bounds
+    with rasterio.open(conflict_path) as source:
+        conflict = source.read(1)
+    present = [code for code in TRUTH_CLASSES if code in np.unique(cover)]
+    display = np.full(cover.shape, np.nan)
+    for index, code in enumerate(present):
+        display[cover == code] = index
+    cmap = ListedColormap([TRUTH_CLASSES[code][1] for code in present])
+    fig, axes = plt.subplots(1, 2, figsize=(18, 9))
+    extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
+    axes[0].imshow(display, extent=extent, origin="upper", cmap=cmap,
+                   norm=BoundaryNorm(np.arange(-0.5, len(present) + 0.5), cmap.N))
+    common = [(code, int(np.sum(cover == code))) for code in present]
+    common.sort(key=lambda item: item[1], reverse=True)
+    handles = [
+        plt.Line2D([0], [0], marker="s", linestyle="", color=TRUTH_CLASSES[code][1],
+                   label=TRUTH_CLASSES[code][0], markersize=7)
+        for code, _ in common[:14]
+    ]
+    axes[0].legend(handles=handles, loc="lower left", fontsize=7, framealpha=0.9)
+    axes[0].set_title("Best current physical-cover estimate")
+    conflict_image = np.where(conflict > 0, conflict, np.nan)
+    axes[1].imshow(conflict_image, extent=extent, origin="upper", cmap="magma", interpolation="nearest")
+    axes[1].set_title(f"Source conflicts — {np.sum(conflict > 0):,} grid cells")
+    for ax in axes:
+        ax.set_axis_off()
+    fig.suptitle("Fort Wayne pollinator landscape — evidence fusion v0")
+    output = OUTPUTS / "truth_and_conflicts_preview.png"
     fig.savefig(output, dpi=180, bbox_inches="tight")
     print(f"Saved {output}")
 
@@ -406,13 +634,14 @@ def main():
     parser.add_argument(
         "command",
         choices=[
-            "area", "fetch-osm", "fetch-cdl", "fetch-nlcd",
-            "preview", "preview-cdl", "preview-nlcd",
+            "area", "fetch-osm", "fetch-cdl", "fetch-nlcd", "build-truth",
+            "preview", "preview-cdl", "preview-nlcd", "preview-truth",
         ],
     )
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
     parser.add_argument("--radius-miles", type=float, help="Override the configured radius")
     parser.add_argument("--osm-tiles", type=int, help="Override OSM tiles per side")
+    parser.add_argument("--osm-layer", choices=list(OSM_QUERIES), help="Fetch one OSM layer")
     parser.add_argument("--force", action="store_true", help="Replace existing downloaded layers")
     args = parser.parse_args()
     config = load_config(args.config)
@@ -423,17 +652,21 @@ def main():
     if args.command == "area":
         save_study_area(study_area(config))
     elif args.command == "fetch-osm":
-        fetch_osm(config, force=args.force)
+        fetch_osm(config, force=args.force, selected_layer=args.osm_layer)
     elif args.command == "fetch-cdl":
         fetch_cdl(config)
     elif args.command == "fetch-nlcd":
         fetch_nlcd(config)
+    elif args.command == "build-truth":
+        build_truth(config)
     elif args.command == "preview":
         make_preview(config)
     elif args.command == "preview-cdl":
         make_cdl_preview(config)
     elif args.command == "preview-nlcd":
         make_nlcd_preview(config)
+    elif args.command == "preview-truth":
+        make_truth_preview(config)
 
 
 if __name__ == "__main__":

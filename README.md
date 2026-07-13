@@ -23,6 +23,8 @@ Use Jeff's shared Python environment:
 ~/.openclaw/shared/venv/bin/python bees.py preview-nlcd
 ~/.openclaw/shared/venv/bin/python bees.py fetch-cdl
 ~/.openclaw/shared/venv/bin/python bees.py preview-cdl
+~/.openclaw/shared/venv/bin/python bees.py build-truth
+~/.openclaw/shared/venv/bin/python bees.py preview-truth
 ~/.openclaw/shared/venv/bin/python bees.py preview
 ```
 
@@ -31,7 +33,8 @@ natural features, and selected managed green spaces. OSM completeness varies,
 so missing features mean "not mapped here," not "absent from the landscape."
 The requests are tiled (controlled by `osm_tiles_per_side`) to stay within the
 resource limits of public Overpass servers, and failed requests are retried on
-multiple community endpoints.
+multiple community endpoints. Each successful raw tile is cached immediately,
+so an interrupted download resumes without repeating completed requests.
 
 `fetch-cdl` downloads the cached Allen County (FIPS 18003) GeoTIFF from the USDA
 NASS Cropland Data Layer and crops it locally to the study circle. This avoids
@@ -45,6 +48,15 @@ image, this raster retains the numeric land-cover classes needed for analysis.
 
 Generated data and previews live under `data/` and `outputs/`; they are ignored
 by Git because they can be regenerated.
+
+## Evidence fusion
+
+`build-truth` creates a conservative best-estimate cover raster plus separate
+source, confidence, and conflict rasters. NLCD is the complete backbone; CDL
+only refines crop identity; OSM supplies road and water geometry. The 10 m
+integration grid represents narrow OSM features but does not invent additional
+detail inside the native 30 m NLCD/CDL pixels. See `outputs/truth_info.json` for
+source and conflict bit definitions.
 
 ## Next interpretation step
 
