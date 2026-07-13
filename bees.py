@@ -70,10 +70,11 @@ def save_study_area(area):
     area.to_file(DATA / "study_area.geojson", driver="GeoJSON")
 
 
-def overpass_query(query, attempts=4):
+def overpass_query(query):
+    """Make a deliberately conservative request to one public endpoint."""
     error = None
-    for attempt in range(attempts):
-        url = OVERPASS_URLS[attempt % len(OVERPASS_URLS)]
+    url = OVERPASS_URLS[0]
+    for attempt in range(2):
         try:
             response = requests.post(
                 url,
@@ -85,8 +86,15 @@ def overpass_query(query, attempts=4):
             return response.json(), url
         except (requests.RequestException, ValueError) as exc:
             error = exc
-            time.sleep(2 ** attempt)
-    raise RuntimeError(f"Overpass request failed after {attempts} attempts: {error}")
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status == 429:
+                raise RuntimeError(f"Overpass rate-limited this run; stop and resume later: {exc}")
+            if status == 504 and attempt == 0:
+                print("  Overpass returned 504; waiting 60 seconds before one retry", flush=True)
+                time.sleep(60)
+                continue
+            raise RuntimeError(f"Overpass request failed; cached tiles are safe: {exc}")
+    raise RuntimeError(f"Overpass request failed; cached tiles are safe: {error}")
 
 
 def fetch_osm(config, force=False, selected_layer=None):
@@ -95,6 +103,7 @@ def fetch_osm(config, force=False, selected_layer=None):
     west, south, east, north = area.total_bounds
     area_shape = area.geometry.iloc[0]
     tiles_per_side = config.get("osm_tiles_per_side", 4)
+    request_delay = config.get("osm_request_delay_seconds", 10)
     lon_edges = [west + (east - west) * i / tiles_per_side for i in range(tiles_per_side + 1)]
     lat_edges = [south + (north - south) * i / tiles_per_side for i in range(tiles_per_side + 1)]
 
@@ -138,7 +147,8 @@ def fetch_osm(config, force=False, selected_layer=None):
                     f"  tile {row * tiles_per_side + column + 1}/{tiles_per_side ** 2} "
                     f"({status})", flush=True,
                 )
-                time.sleep(0.5)
+                if status == "downloaded":
+                    time.sleep(request_delay)
         layer = gpd.GeoDataFrame(
             pd.concat(pieces, ignore_index=True) if pieces else [], crs="EPSG:4326"
         )

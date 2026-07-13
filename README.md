@@ -33,8 +33,11 @@ natural features, and selected managed green spaces. OSM completeness varies,
 so missing features mean "not mapped here," not "absent from the landscape."
 The requests are tiled (controlled by `osm_tiles_per_side`) to stay within the
 resource limits of public Overpass servers, and failed requests are retried on
-multiple community endpoints. Each successful raw tile is cached immediately,
+the same endpoint only under the limited policy below. Each successful raw tile is cached immediately,
 so an interrupted download resumes without repeating completed requests.
+The default acquisition policy uses one endpoint, waits ten seconds after each
+successful download, stops immediately on HTTP 429, and permits only one
+delayed retry after HTTP 504.
 
 `fetch-cdl` downloads the cached Allen County (FIPS 18003) GeoTIFF from the USDA
 NASS Cropland Data Layer and crops it locally to the study circle. This avoids
