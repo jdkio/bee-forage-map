@@ -19,6 +19,7 @@ Use Jeff's shared Python environment:
 ```bash
 ~/.openclaw/shared/venv/bin/python bees.py area
 ~/.openclaw/shared/venv/bin/python bees.py fetch-osm
+~/.openclaw/shared/venv/bin/python bees.py extract-osm-pbf --config config_poc_east.json
 ~/.openclaw/shared/venv/bin/python bees.py fetch-nlcd
 ~/.openclaw/shared/venv/bin/python bees.py preview-nlcd
 ~/.openclaw/shared/venv/bin/python bees.py fetch-cdl
@@ -38,6 +39,10 @@ so an interrupted download resumes without repeating completed requests.
 The default acquisition policy uses one endpoint, waits ten seconds after each
 successful download, stops immediately on HTTP 429, and permits only one
 delayed retry after HTTP 504.
+
+`extract-osm-pbf` is the quota-free alternative for larger work. It reads
+`data/indiana-latest.osm.pbf` (the Geofabrik Indiana extract) locally and writes
+the same road and natural-water GeoJSON layers expected by the fusion step.
 
 `fetch-cdl` downloads the cached Allen County (FIPS 18003) GeoTIFF from the USDA
 NASS Cropland Data Layer and crops it locally to the study circle. This avoids
@@ -60,6 +65,10 @@ only refines crop identity; OSM supplies road and water geometry. The 10 m
 integration grid represents narrow OSM features but does not invent additional
 detail inside the native 30 m NLCD/CDL pixels. See `outputs/truth_info.json` for
 source and conflict bit definitions.
+
+`config_poc_east.json` defines a separate two-mile proof-of-concept area five
+miles east of central Fort Wayne. Its OSM and fusion files use the `poc_east_`
+prefix, so they cannot overwrite the eventual full-area products.
 
 ## Next interpretation step
 

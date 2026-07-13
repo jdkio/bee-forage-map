@@ -2,9 +2,9 @@ contextily
 geopandas
 matplotlib
 osm2geojson
+osmium
 pyogrio
 pyproj
 rasterio
 requests
 shapely
-

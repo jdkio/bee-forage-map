@@ -13,6 +13,7 @@ import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
 import osm2geojson
+import osmium
 import pandas as pd
 import rasterio
 import requests
@@ -22,7 +23,8 @@ from rasterio.features import rasterize
 from rasterio.mask import mask
 from rasterio.transform import from_origin
 from rasterio.warp import Resampling, reproject
-from shapely.geometry import Point
+from shapely import wkb
+from shapely.geometry import LineString, Point, box
 
 
 ROOT = Path(__file__).resolve().parent
@@ -50,6 +52,19 @@ def load_config(path):
         return json.load(f)
 
 
+def dataset_prefix(config):
+    dataset_id = config.get("dataset_id", "").strip()
+    return f"{dataset_id}_" if dataset_id else ""
+
+
+def osm_path(config, name):
+    return DATA / f"{dataset_prefix(config)}osm_{name}.geojson"
+
+
+def truth_path(config, name):
+    return OUTPUTS / f"{dataset_prefix(config)}truth_{name}"
+
+
 def study_area(config):
     center = config["center"]
     point = gpd.GeoSeries(
@@ -70,10 +85,9 @@ def save_study_area(area):
     area.to_file(DATA / "study_area.geojson", driver="GeoJSON")
 
 
-def overpass_query(query):
+def overpass_query(query, url):
     """Make a deliberately conservative request to one public endpoint."""
     error = None
-    url = OVERPASS_URLS[0]
     for attempt in range(2):
         try:
             response = requests.post(
@@ -104,6 +118,7 @@ def fetch_osm(config, force=False, selected_layer=None):
     area_shape = area.geometry.iloc[0]
     tiles_per_side = config.get("osm_tiles_per_side", 4)
     request_delay = config.get("osm_request_delay_seconds", 10)
+    configured_endpoint = config.get("osm_endpoint", OVERPASS_URLS[0])
     lon_edges = [west + (east - west) * i / tiles_per_side for i in range(tiles_per_side + 1)]
     lat_edges = [south + (north - south) * i / tiles_per_side for i in range(tiles_per_side + 1)]
 
@@ -111,7 +126,7 @@ def fetch_osm(config, force=False, selected_layer=None):
     if selected_layer:
         queries = [(selected_layer, OSM_QUERIES[selected_layer])]
     for name, body in queries:
-        destination = DATA / f"osm_{name}.geojson"
+        destination = osm_path(config, name)
         if destination.exists() and not force:
             print(f"Skipping OSM {name}; {destination.name} already exists")
             continue
@@ -124,7 +139,10 @@ def fetch_osm(config, force=False, selected_layer=None):
                     f"{lat_edges[row]},{lon_edges[column]},"
                     f"{lat_edges[row + 1]},{lon_edges[column + 1]}"
                 )
-                query = f"[out:json][timeout:180];({body.format(bbox=bbox)});out geom;"
+                query = (
+                    f"[out:json][timeout:180];({body.format(bbox=bbox)});"
+                    f"out geom({bbox});"
+                )
                 cache_dir = DATA / "osm_tile_cache" / name
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 cache_key = hashlib.sha256(query.encode()).hexdigest()[:16]
@@ -132,13 +150,13 @@ def fetch_osm(config, force=False, selected_layer=None):
                 if cache_path.exists():
                     cached = json.loads(cache_path.read_text())
                     raw = cached["response"]
-                    endpoint = cached["endpoint"]
+                    used_endpoint = cached["endpoint"]
                     status = "cached"
                 else:
-                    raw, endpoint = overpass_query(query)
-                    cache_path.write_text(json.dumps({"endpoint": endpoint, "response": raw}))
+                    raw, used_endpoint = overpass_query(query, configured_endpoint)
+                    cache_path.write_text(json.dumps({"endpoint": used_endpoint, "response": raw}))
                     status = "downloaded"
-                endpoints.add(endpoint)
+                endpoints.add(used_endpoint)
                 geojson = osm2geojson.json2geojson(raw)
                 piece = gpd.GeoDataFrame.from_features(geojson["features"], crs="EPSG:4326")
                 if not piece.empty:
@@ -162,6 +180,66 @@ def fetch_osm(config, force=False, selected_layer=None):
             layer["retrieved_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         layer.to_file(destination, driver="GeoJSON")
         print(f"  saved {len(layer):,} features")
+
+
+def extract_osm_pbf(config):
+    """Extract roads and water locally from the downloaded Indiana OSM PBF."""
+    pbf_path = DATA / "indiana-latest.osm.pbf"
+    if not pbf_path.exists():
+        raise FileNotFoundError(f"Missing {pbf_path}")
+    area = study_area(config)
+    save_study_area(area)
+    west, south, east, north = area.total_bounds
+    bounds_shape = box(west, south, east, north)
+    factory = osmium.geom.WKBFactory()
+
+    class ExtractHandler(osmium.SimpleHandler):
+        def __init__(self):
+            super().__init__()
+            self.roads = []
+            self.water = []
+
+        def way(self, way):
+            highway = way.tags.get("highway")
+            if not highway:
+                return
+            try:
+                coordinates = [(node.lon, node.lat) for node in way.nodes]
+            except osmium.InvalidLocationError:
+                return
+            if len(coordinates) < 2:
+                return
+            geometry = LineString(coordinates)
+            if geometry.intersects(bounds_shape):
+                self.roads.append(
+                    {"type": "way", "id": int(way.id), "tags": dict(way.tags), "geometry": geometry}
+                )
+
+        def area(self, osm_area):
+            if osm_area.tags.get("natural") != "water":
+                return
+            try:
+                geometry = wkb.loads(factory.create_multipolygon(osm_area), hex=True)
+            except (RuntimeError, ValueError):
+                return
+            if geometry.intersects(bounds_shape):
+                self.water.append(
+                    {"type": "area", "id": int(osm_area.id), "tags": dict(osm_area.tags), "geometry": geometry}
+                )
+
+    print(f"Scanning {pbf_path.name} locally for roads and water ...", flush=True)
+    handler = ExtractHandler()
+    handler.apply_file(str(pbf_path), locations=True)
+    retrieved = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for name, records in [("roads", handler.roads), ("natural", handler.water)]:
+        layer = gpd.GeoDataFrame(records, geometry="geometry", crs="EPSG:4326")
+        if not layer.empty:
+            layer = gpd.clip(layer, area.geometry.iloc[0])
+            layer["source"] = "OpenStreetMap via Geofabrik Indiana extract"
+            layer["source_endpoint"] = "https://download.geofabrik.de/north-america/us/indiana.html"
+            layer["retrieved_utc"] = retrieved
+        layer.to_file(osm_path(config, name), driver="GeoJSON")
+        print(f"  saved {len(layer):,} {name} features", flush=True)
 
 
 def fetch_cdl(config):
@@ -330,7 +408,7 @@ def build_truth(config):
     year = config["nlcd_year"]
     nlcd_path = DATA / f"nlcd_{year}.tif"
     cdl_path = DATA / f"cdl_{config['cdl_year']}.tif"
-    for path in [nlcd_path, cdl_path, DATA / "osm_roads.geojson", DATA / "osm_natural.geojson"]:
+    for path in [nlcd_path, cdl_path, osm_path(config, "roads"), osm_path(config, "natural")]:
         if not path.exists():
             raise FileNotFoundError(f"Missing source layer: {path}")
 
@@ -379,7 +457,7 @@ def build_truth(config):
     confidence[nlcd_crop_cdl_nonag] = 1
     sources[nlcd_crop_cdl_nonag] |= 2
 
-    roads = gpd.read_file(DATA / "osm_roads.geojson").to_crs("EPSG:5070")
+    roads = gpd.read_file(osm_path(config, "roads")).to_crs("EPSG:5070")
     roads = roads[roads.geometry.geom_type.isin(["LineString", "MultiLineString"])]
     road_shapes = {300: [], 301: [], 302: []}
     widths = {300: 8, 301: 5, 302: 2}
@@ -397,7 +475,7 @@ def build_truth(config):
         confidence[mask_values] = 2  # location high; buffered physical width estimated
         sources[mask_values] |= 4
 
-    natural = gpd.read_file(DATA / "osm_natural.geojson").to_crs("EPSG:5070")
+    natural = gpd.read_file(osm_path(config, "natural")).to_crs("EPSG:5070")
     water_geometries = []
     for row in natural.itertuples():
         tags = parse_tags(row.tags)
@@ -413,10 +491,10 @@ def build_truth(config):
     sources[water] |= 8
 
     OUTPUTS.mkdir(exist_ok=True)
-    write_raster(OUTPUTS / "truth_cover.tif", truth.astype(np.uint16), transform, "EPSG:5070", 0)
-    write_raster(OUTPUTS / "truth_confidence.tif", confidence, transform, "EPSG:5070", 0)
-    write_raster(OUTPUTS / "truth_sources.tif", sources, transform, "EPSG:5070", 0)
-    write_raster(OUTPUTS / "truth_conflicts.tif", conflicts, transform, "EPSG:5070", 0)
+    write_raster(truth_path(config, "cover.tif"), truth.astype(np.uint16), transform, "EPSG:5070", 0)
+    write_raster(truth_path(config, "confidence.tif"), confidence, transform, "EPSG:5070", 0)
+    write_raster(truth_path(config, "sources.tif"), sources, transform, "EPSG:5070", 0)
+    write_raster(truth_path(config, "conflicts.tif"), conflicts, transform, "EPSG:5070", 0)
     metadata = {
         "integration_grid_m": 10,
         "warning": "A 10 m integration grid does not increase the native 30 m resolution of NLCD/CDL.",
@@ -429,13 +507,14 @@ def build_truth(config):
         "confidence": {"1": "low/conflict", "2": "medium", "3": "high agreement or strong geometry"},
         "road_note": "OSM locations are strong; road widths are estimates by highway class.",
     }
-    (OUTPUTS / "truth_info.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    metadata["dataset_id"] = config.get("dataset_id", "main")
+    (truth_path(config, "info.json")).write_text(json.dumps(metadata, indent=2) + "\n")
     print(f"Saved fused rasters and metadata under {OUTPUTS}")
 
 
 def make_truth_preview(config):
-    cover_path = OUTPUTS / "truth_cover.tif"
-    conflict_path = OUTPUTS / "truth_conflicts.tif"
+    cover_path = truth_path(config, "cover.tif")
+    conflict_path = truth_path(config, "conflicts.tif")
     if not cover_path.exists():
         raise FileNotFoundError("Run build-truth first")
     with rasterio.open(cover_path) as source:
@@ -461,13 +540,37 @@ def make_truth_preview(config):
     ]
     axes[0].legend(handles=handles, loc="lower left", fontsize=7, framealpha=0.9)
     axes[0].set_title("Best current physical-cover estimate")
-    conflict_image = np.where(conflict > 0, conflict, np.nan)
-    axes[1].imshow(conflict_image, extent=extent, origin="upper", cmap="magma", interpolation="nearest")
+    conflict_bits = {
+        1: "CDL crop / NLCD non-ag",
+        2: "NLCD crop / CDL non-crop",
+        4: "OSM water / prior non-water",
+        8: "OSM road / water or wetland",
+    }
+    conflict_values = [int(value) for value in np.unique(conflict) if value > 0]
+    conflict_display = np.full(conflict.shape, np.nan)
+    conflict_colors = plt.cm.magma(np.linspace(0.18, 0.88, max(len(conflict_values), 1)))
+    for index, value in enumerate(conflict_values):
+        conflict_display[conflict == value] = index
+    axes[1].imshow(
+        conflict_display, extent=extent, origin="upper",
+        cmap=ListedColormap(conflict_colors), interpolation="nearest",
+    )
+    conflict_handles = []
+    for index, value in enumerate(conflict_values):
+        labels = [label for bit, label in conflict_bits.items() if value & bit]
+        count = int(np.sum(conflict == value))
+        conflict_handles.append(
+            plt.Line2D(
+                [0], [0], marker="s", linestyle="", color=conflict_colors[index],
+                label=f"{' + '.join(labels)} ({count:,})", markersize=7,
+            )
+        )
+    axes[1].legend(handles=conflict_handles, loc="lower left", fontsize=7, framealpha=0.9)
     axes[1].set_title(f"Source conflicts — {np.sum(conflict > 0):,} grid cells")
     for ax in axes:
         ax.set_axis_off()
     fig.suptitle("Fort Wayne pollinator landscape — evidence fusion v0")
-    output = OUTPUTS / "truth_and_conflicts_preview.png"
+    output = truth_path(config, "and_conflicts_preview.png")
     fig.savefig(output, dpi=180, bbox_inches="tight")
     print(f"Saved {output}")
 
@@ -581,7 +684,7 @@ def make_nlcd_preview(config):
         cmap=cmap,
         norm=norm,
     )
-    roads_path = DATA / "osm_roads.geojson"
+    roads_path = osm_path(config, "roads")
     if roads_path.exists():
         roads = gpd.read_file(roads_path).to_crs(crs)
         roads = gpd.clip(roads, study_area(config).to_crs(crs).geometry.iloc[0])
@@ -606,15 +709,15 @@ def make_nlcd_preview(config):
 def make_preview(config):
     area = study_area(config).to_crs("EPSG:3857")
     styles = {
-        "osm_landuse.geojson": ("#d9c89e", 0.40, 0.2),
-        "osm_natural.geojson": ("#72ad72", 0.50, 0.3),
-        "osm_managed_green.geojson": ("#a8d88d", 0.65, 0.4),
-        "osm_roads.geojson": ("#4d4d4d", 0.75, 0.7),
+        "landuse": ("#d9c89e", 0.40, 0.2),
+        "natural": ("#72ad72", 0.50, 0.3),
+        "managed_green": ("#a8d88d", 0.65, 0.4),
+        "roads": ("#4d4d4d", 0.75, 0.7),
     }
     fig, ax = plt.subplots(figsize=(12, 12))
     area.boundary.plot(ax=ax, color="#222222", linewidth=1.2, zorder=10)
-    for filename, (color, alpha, width) in styles.items():
-        path = DATA / filename
+    for layer_name, (color, alpha, width) in styles.items():
+        path = osm_path(config, layer_name)
         if not path.exists():
             continue
         layer = gpd.read_file(path).to_crs("EPSG:3857")
@@ -644,7 +747,7 @@ def main():
     parser.add_argument(
         "command",
         choices=[
-            "area", "fetch-osm", "fetch-cdl", "fetch-nlcd", "build-truth",
+            "area", "fetch-osm", "extract-osm-pbf", "fetch-cdl", "fetch-nlcd", "build-truth",
             "preview", "preview-cdl", "preview-nlcd", "preview-truth",
         ],
     )
@@ -663,6 +766,8 @@ def main():
         save_study_area(study_area(config))
     elif args.command == "fetch-osm":
         fetch_osm(config, force=args.force, selected_layer=args.osm_layer)
+    elif args.command == "extract-osm-pbf":
+        extract_osm_pbf(config)
     elif args.command == "fetch-cdl":
         fetch_cdl(config)
     elif args.command == "fetch-nlcd":
