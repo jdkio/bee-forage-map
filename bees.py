@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import contextily as cx
+import folium
 import geopandas as gpd
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,11 +19,12 @@ import pandas as pd
 import rasterio
 import requests
 from matplotlib.colors import BoundaryNorm, ListedColormap
+from folium.plugins import MousePosition
 from pyproj import Transformer
 from rasterio.features import rasterize
 from rasterio.mask import mask
 from rasterio.transform import from_origin
-from rasterio.warp import Resampling, reproject
+from rasterio.warp import Resampling, calculate_default_transform, reproject
 from shapely import wkb
 from shapely.geometry import LineString, Point, box
 
@@ -575,6 +577,127 @@ def make_truth_preview(config):
     print(f"Saved {output}")
 
 
+def raster_overlay(path, colors, alpha):
+    """Reproject a classified raster to WGS84 and return RGBA pixels and bounds."""
+    with rasterio.open(path) as source:
+        transform, width, height = calculate_default_transform(
+            source.crs, "EPSG:4326", source.width, source.height, *source.bounds
+        )
+        values = np.zeros((height, width), dtype=source.dtypes[0])
+        reproject(
+            source=source.read(1), destination=values,
+            src_transform=source.transform, src_crs=source.crs,
+            dst_transform=transform, dst_crs="EPSG:4326",
+            src_nodata=source.nodata, dst_nodata=0,
+            resampling=Resampling.nearest,
+        )
+    rgba = np.zeros((height, width, 4), dtype=np.uint8)
+    for value, color in colors.items():
+        rgb = tuple(int(color.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+        rgba[values == value, :3] = rgb
+        rgba[values == value, 3] = alpha
+    west = transform.c
+    north = transform.f
+    east = west + width * transform.a
+    south = north + height * transform.e
+    return rgba, [[south, west], [north, east]]
+
+
+def make_interactive_map(config):
+    """Build a standalone Leaflet viewer over Indiana's current aerial imagery."""
+    cover_path = truth_path(config, "cover.tif")
+    conflict_path = truth_path(config, "conflicts.tif")
+    for path in [cover_path, conflict_path]:
+        if not path.exists():
+            raise FileNotFoundError(f"Missing {path}; run build-truth first")
+
+    center = config["center"]
+    viewer = folium.Map(
+        location=[center["latitude"], center["longitude"]],
+        zoom_start=14, tiles=None, control_scale=True,
+    )
+    folium.TileLayer(
+        tiles=("https://di-ingov.img.arcgis.com/arcgis/rest/services/"
+               "CacheWebMercator/IndianaCurrentImageryCacheL19v4/MapServer/"
+               "tile/{z}/{y}/{x}"),
+        attr="Indiana Geographic Information Office orthophotography (CC0)",
+        name="Indiana current aerial imagery", overlay=False,
+        max_zoom=23, max_native_zoom=23, show=True,
+    ).add_to(viewer)
+    folium.TileLayer(
+        "OpenStreetMap", name="OpenStreetMap", overlay=False, show=False
+    ).add_to(viewer)
+
+    cover_colors = {code: color for code, (_, color) in TRUTH_CLASSES.items()}
+    cover_rgba, bounds = raster_overlay(cover_path, cover_colors, 145)
+    folium.raster_layers.ImageOverlay(
+        image=cover_rgba, bounds=bounds, name="Best-estimate cover",
+        opacity=1, interactive=False, cross_origin=False, zindex=3,
+    ).add_to(viewer)
+
+    conflict_colors = {
+        1: "#fdae61", 2: "#d7191c", 3: "#8e0152", 4: "#2c7bb6",
+        5: "#762a83", 6: "#01665e", 7: "#40004b", 8: "#ffff00",
+        9: "#ff7f00", 10: "#e31a1c", 11: "#b10026", 12: "#00ffff",
+        13: "#984ea3", 14: "#4daf4a", 15: "#000000",
+    }
+    conflict_rgba, _ = raster_overlay(conflict_path, conflict_colors, 220)
+    folium.raster_layers.ImageOverlay(
+        image=conflict_rgba, bounds=bounds, name="Source conflicts",
+        opacity=1, interactive=False, cross_origin=False, zindex=4, show=False,
+    ).add_to(viewer)
+
+    roads_path = osm_path(config, "roads")
+    if roads_path.exists():
+        roads = gpd.read_file(roads_path).to_crs("EPSG:4326")
+        folium.GeoJson(
+            json.loads(roads.to_json(default=str)),
+            name="OSM road centerlines", show=False,
+            style_function=lambda _: {"color": "#ff3b30", "weight": 1.5, "opacity": 0.8},
+        ).add_to(viewer)
+    natural_path = osm_path(config, "natural")
+    if natural_path.exists():
+        natural = gpd.read_file(natural_path).to_crs("EPSG:4326")
+        folium.GeoJson(
+            json.loads(natural.to_json(default=str)),
+            name="OSM natural/water features", show=False,
+            style_function=lambda _: {
+                "color": "#0077be", "weight": 1.5, "fillColor": "#3da5d9", "fillOpacity": 0.25
+            },
+        ).add_to(viewer)
+
+    area = study_area(config)
+    folium.GeoJson(
+        area, name="Study boundary",
+        style_function=lambda _: {"color": "#ffffff", "weight": 2, "fillOpacity": 0},
+    ).add_to(viewer)
+    MousePosition(
+        position="bottomright", separator=", ", prefix="Coordinates:", num_digits=6
+    ).add_to(viewer)
+    folium.LatLngPopup().add_to(viewer)
+    folium.LayerControl(collapsed=False).add_to(viewer)
+
+    present = []
+    with rasterio.open(cover_path) as source:
+        values = set(np.unique(source.read(1)))
+    for code, (label, color) in TRUTH_CLASSES.items():
+        if code in values:
+            present.append(
+                f'<span style="display:inline-block;width:12px;height:12px;background:{color};'
+                f'margin-right:5px"></span>{label}'
+            )
+    legend = "<br>".join(present)
+    viewer.get_root().html.add_child(folium.Element(
+        f'<div style="position:fixed;left:10px;bottom:25px;z-index:9999;background:white;'
+        f'padding:8px;border:1px solid #777;border-radius:4px;font-size:11px;'
+        f'max-height:42vh;overflow:auto"><b>Best-estimate cover</b><br>{legend}</div>'
+    ))
+    OUTPUTS.mkdir(exist_ok=True)
+    output = OUTPUTS / f"{dataset_prefix(config)}interactive_map.html"
+    viewer.save(output)
+    print(f"Saved {output}")
+
+
 def fetch_nlcd(config):
     """Download actual Annual NLCD class values through the USGS WCS service."""
     area = study_area(config)
@@ -748,7 +871,7 @@ def main():
         "command",
         choices=[
             "area", "fetch-osm", "extract-osm-pbf", "fetch-cdl", "fetch-nlcd", "build-truth",
-            "preview", "preview-cdl", "preview-nlcd", "preview-truth",
+            "preview", "preview-cdl", "preview-nlcd", "preview-truth", "interactive-map",
         ],
     )
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
@@ -782,6 +905,8 @@ def main():
         make_nlcd_preview(config)
     elif args.command == "preview-truth":
         make_truth_preview(config)
+    elif args.command == "interactive-map":
+        make_interactive_map(config)
 
 
 if __name__ == "__main__":

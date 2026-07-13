@@ -26,6 +26,7 @@ Use Jeff's shared Python environment:
 ~/.openclaw/shared/venv/bin/python bees.py preview-cdl
 ~/.openclaw/shared/venv/bin/python bees.py build-truth
 ~/.openclaw/shared/venv/bin/python bees.py preview-truth
+~/.openclaw/shared/venv/bin/python bees.py interactive-map --config config_poc_east.json
 ~/.openclaw/shared/venv/bin/python bees.py preview
 ```
 
@@ -69,6 +70,12 @@ source and conflict bit definitions.
 `config_poc_east.json` defines a separate two-mile proof-of-concept area five
 miles east of central Fort Wayne. Its OSM and fusion files use the `poc_east_`
 prefix, so they cannot overwrite the eventual full-area products.
+
+`interactive-map` creates a standalone Leaflet viewer. It uses the Indiana
+Geographic Information Office's current cached orthophotography as its default
+basemap and adds toggleable best-cover, conflict, OSM, and study-boundary
+layers. The imagery is streamed when the HTML file is opened; it is not copied
+into the project.
 
 ## Next interpretation step
 
