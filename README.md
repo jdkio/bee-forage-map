@@ -19,6 +19,8 @@ Use Jeff's shared Python environment:
 ```bash
 ~/.openclaw/shared/venv/bin/python bees.py area
 ~/.openclaw/shared/venv/bin/python bees.py fetch-osm
+~/.openclaw/shared/venv/bin/python bees.py fetch-nlcd
+~/.openclaw/shared/venv/bin/python bees.py preview-nlcd
 ~/.openclaw/shared/venv/bin/python bees.py fetch-cdl
 ~/.openclaw/shared/venv/bin/python bees.py preview
 ```
@@ -35,12 +37,17 @@ It records the request and download URLs alongside the raster.
 CropScape creates clips on demand and can be slow; rerunning the command is safe
 if the public service times out.
 
+`fetch-nlcd` uses the USGS Annual NLCD Web Coverage Service to retrieve the
+actual 30 m class values for the configured year. It clips the result to the
+circular study area and records the exact service request. Unlike a WMS map
+image, this raster retains the numeric land-cover classes needed for analysis.
+
 Generated data and previews live under `data/` and `outputs/`; they are ignored
 by Git because they can be regenerated.
 
-## Intended next source
+## Next interpretation step
 
-Add USGS Annual NLCD as the broad-cover backbone. Keep its 30 m classes as a
-source layer, then combine evidence into a separate derived classification with
-confidence and provenance. High-resolution aerial imagery and field visits can
-later correct that derived layer without rewriting the source data.
+Keep NLCD's classes as the broad-cover backbone, then combine evidence into a
+separate derived classification with confidence and provenance. High-resolution
+aerial imagery and field visits can later correct that derived layer without
+rewriting the source data.

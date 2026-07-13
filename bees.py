@@ -10,10 +10,14 @@ from pathlib import Path
 import contextily as cx
 import geopandas as gpd
 import matplotlib.pyplot as plt
+import numpy as np
 import osm2geojson
 import pandas as pd
+import rasterio
 import requests
+from matplotlib.colors import BoundaryNorm, ListedColormap
 from pyproj import Transformer
+from rasterio.mask import mask
 from shapely.geometry import Point
 
 
@@ -166,6 +170,137 @@ def fetch_cdl(config):
     print(f"Saved {path} ({len(raster.content) / 1e6:.1f} MB)")
 
 
+def fetch_nlcd(config):
+    """Download actual Annual NLCD class values through the USGS WCS service."""
+    area = study_area(config)
+    save_study_area(area)
+    projected = area.to_crs("EPSG:5070")
+    west, south, east, north = projected.total_bounds
+    year = config["nlcd_year"]
+    service = (
+        "https://dmsdata.cr.usgs.gov/geoserver/"
+        "mrlc_Land-Cover-Native_conus_year_data/wcs"
+    )
+    params = {
+        "service": "WCS",
+        "version": "1.0.0",
+        "request": "GetCoverage",
+        "coverage": "Land-Cover-Native_conus_year_data",
+        "format": "GeoTIFF",
+        "crs": "EPSG:5070",
+        "bbox": f"{west},{south},{east},{north}",
+        "resx": 30,
+        "resy": 30,
+        "time": f"{year}-01-01T00:00:00.000Z",
+    }
+    print(f"Requesting USGS Annual NLCD {year} ...", flush=True)
+    response = requests.get(service, params=params, timeout=180)
+    response.raise_for_status()
+    if not response.headers.get("content-type", "").startswith("image/"):
+        raise RuntimeError(f"USGS WCS did not return a raster: {response.text[:500]}")
+    DATA.mkdir(exist_ok=True)
+    raw_path = DATA / f"nlcd_{year}_bbox.tif"
+    raw_path.write_bytes(response.content)
+    path = DATA / f"nlcd_{year}.tif"
+    with rasterio.open(raw_path) as source:
+        clipped, transform = mask(source, projected.geometry, crop=True, nodata=250)
+        profile = source.profile.copy()
+        profile.update(
+            height=clipped.shape[1],
+            width=clipped.shape[2],
+            transform=transform,
+            compress="deflate",
+        )
+        with rasterio.open(path, "w", **profile) as destination:
+            destination.write(clipped)
+    raw_path.unlink()
+    metadata = {
+        "source": "USGS Annual NLCD Collection 1.2 Land Cover",
+        "year": year,
+        "service_request": response.url,
+        "resolution_m": 30,
+        "retrieved_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    (DATA / f"nlcd_{year}.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    flat = clipped[0]
+    valid_pixels = flat[flat != 250]
+    counts = pd.Series(valid_pixels).value_counts().sort_index()
+    pixel_area_ha = abs(profile["transform"].a * profile["transform"].e) / 10000
+    summary = pd.DataFrame({"class_code": counts.index, "pixels": counts.values})
+    summary["class_name"] = summary["class_code"].map(
+        lambda code: NLCD_CLASSES.get(code, (f"Unknown code {code}", ""))[0]
+    )
+    summary["area_hectares"] = summary["pixels"] * pixel_area_ha
+    summary["percent"] = 100 * summary["pixels"] / summary["pixels"].sum()
+    summary.to_csv(DATA / f"nlcd_{year}_summary.csv", index=False)
+    print(f"Saved {path} ({len(response.content) / 1e6:.1f} MB)")
+
+
+NLCD_CLASSES = {
+    11: ("Open water", "#466b9f"),
+    12: ("Snow/ice", "#d1def8"),
+    21: ("Developed, open space", "#dec5c5"),
+    22: ("Developed, low intensity", "#d99282"),
+    23: ("Developed, medium intensity", "#eb0000"),
+    24: ("Developed, high intensity", "#ab0000"),
+    31: ("Barren land", "#b3ac9f"),
+    41: ("Deciduous forest", "#68ab5f"),
+    42: ("Evergreen forest", "#1c5f2c"),
+    43: ("Mixed forest", "#b5c58f"),
+    52: ("Shrub/scrub", "#ccb879"),
+    71: ("Grassland/herbaceous", "#dfdfc2"),
+    81: ("Pasture/hay", "#dcd939"),
+    82: ("Cultivated crops", "#ab6c28"),
+    90: ("Woody wetlands", "#b8d9eb"),
+    95: ("Emergent herbaceous wetlands", "#6c9fb8"),
+}
+
+
+def make_nlcd_preview(config):
+    year = config["nlcd_year"]
+    path = DATA / f"nlcd_{year}.tif"
+    if not path.exists():
+        raise FileNotFoundError(f"Run fetch-nlcd first; missing {path}")
+    with rasterio.open(path) as source:
+        values = source.read(1)
+        bounds = source.bounds
+        crs = source.crs
+    present = [code for code in NLCD_CLASSES if code in np.unique(values)]
+    display = np.full(values.shape, np.nan)
+    for index, code in enumerate(present):
+        display[values == code] = index
+    cmap = ListedColormap([NLCD_CLASSES[code][1] for code in present])
+    norm = BoundaryNorm(np.arange(-0.5, len(present) + 0.5), cmap.N)
+    fig, ax = plt.subplots(figsize=(12, 12))
+    image = ax.imshow(
+        display,
+        extent=(bounds.left, bounds.right, bounds.bottom, bounds.top),
+        origin="upper",
+        cmap=cmap,
+        norm=norm,
+    )
+    roads_path = DATA / "osm_roads.geojson"
+    if roads_path.exists():
+        roads = gpd.read_file(roads_path).to_crs(crs)
+        roads = gpd.clip(roads, study_area(config).to_crs(crs).geometry.iloc[0])
+        roads = roads[roads.geometry.geom_type.isin(["LineString", "MultiLineString"])]
+        roads.plot(ax=ax, color="#333333", linewidth=0.25, alpha=0.35)
+    area = study_area(config).to_crs(crs)
+    area.boundary.plot(ax=ax, color="#111111", linewidth=1.0)
+    handles = [
+        plt.Line2D([0], [0], marker="s", linestyle="", color=NLCD_CLASSES[code][1],
+                   label=NLCD_CLASSES[code][0], markersize=8)
+        for code in present
+    ]
+    ax.legend(handles=handles, loc="lower left", fontsize=8, framealpha=0.9)
+    ax.set_title(f"Fort Wayne study area — USGS Annual NLCD {year}")
+    ax.set_axis_off()
+    OUTPUTS.mkdir(exist_ok=True)
+    output = OUTPUTS / f"nlcd_{year}_preview.png"
+    fig.savefig(output, dpi=180, bbox_inches="tight")
+    print(f"Saved {output}")
+
+
 def make_preview(config):
     area = study_area(config).to_crs("EPSG:3857")
     styles = {
@@ -204,7 +339,10 @@ def make_preview(config):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["area", "fetch-osm", "fetch-cdl", "preview"])
+    parser.add_argument(
+        "command",
+        choices=["area", "fetch-osm", "fetch-cdl", "fetch-nlcd", "preview", "preview-nlcd"],
+    )
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
     parser.add_argument("--radius-miles", type=float, help="Override the configured radius")
     parser.add_argument("--osm-tiles", type=int, help="Override OSM tiles per side")
@@ -221,8 +359,12 @@ def main():
         fetch_osm(config, force=args.force)
     elif args.command == "fetch-cdl":
         fetch_cdl(config)
+    elif args.command == "fetch-nlcd":
+        fetch_nlcd(config)
     elif args.command == "preview":
         make_preview(config)
+    elif args.command == "preview-nlcd":
+        make_nlcd_preview(config)
 
 
 if __name__ == "__main__":
