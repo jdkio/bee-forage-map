@@ -671,10 +671,10 @@ def make_interactive_map(config):
         area, name="Study boundary",
         style_function=lambda _: {"color": "#ffffff", "weight": 2, "fillOpacity": 0},
     ).add_to(viewer)
+    annotations = folium.FeatureGroup(name="Annotations", show=True).add_to(viewer)
     MousePosition(
         position="bottomright", separator=", ", prefix="Coordinates:", num_digits=6
     ).add_to(viewer)
-    folium.LatLngPopup().add_to(viewer)
     folium.LayerControl(collapsed=False).add_to(viewer)
 
     present = []
@@ -692,6 +692,88 @@ def make_interactive_map(config):
         f'padding:8px;border:1px solid #777;border-radius:4px;font-size:11px;'
         f'max-height:42vh;overflow:auto"><b>Best-estimate cover</b><br>{legend}</div>'
     ))
+    annotation_classes = {
+        "lawn": "#66c266", "crop": "#ffd92f", "meadow/old field": "#a6d854",
+        "flower-rich roadside": "#e78ac3", "mowed roadside": "#8da0cb",
+        "garden": "#e7298a", "forest edge": "#1b9e77", "wet/open habitat": "#66c2a5",
+        "uncertain": "#666666",
+    }
+    options = "".join(f'<option value="{label}">{label}</option>' for label in annotation_classes)
+    viewer.get_root().html.add_child(folium.Element(
+        '<div id="annotation-panel" style="position:fixed;left:50px;top:10px;z-index:9999;'
+        'background:white;padding:8px;border:1px solid #777;border-radius:4px;font-size:12px">'
+        '<b>Point annotations</b><br>'
+        '<label><input id="annotation-mode" type="checkbox" checked> Label map clicks</label><br>'
+        f'<select id="annotation-class" style="width:170px;margin-top:4px">{options}</select><br>'
+        '<input id="annotation-note" placeholder="optional note" style="width:164px;margin-top:4px"><br>'
+        '<button id="annotation-undo" style="margin-top:4px">Undo</button> '
+        '<button id="annotation-export">Export GeoJSON</button> '
+        '<button id="annotation-clear">Clear</button>'
+        '</div>'
+    ))
+    map_name = viewer.get_name()
+    annotation_layer = annotations.get_name()
+    storage_key = f"bees_annotations_{config.get('dataset_id', 'main')}"
+    class_json = json.dumps(annotation_classes)
+    annotation_js = f"""
+    document.addEventListener('DOMContentLoaded', function() {{
+    const annotationColors = {class_json};
+    const annotationStorageKey = {json.dumps(storage_key)};
+    let beeAnnotations = JSON.parse(localStorage.getItem(annotationStorageKey) || '[]');
+    function saveBeeAnnotations() {{
+      localStorage.setItem(annotationStorageKey, JSON.stringify(beeAnnotations));
+    }}
+    function drawBeeAnnotations() {{
+      {annotation_layer}.clearLayers();
+      beeAnnotations.forEach((item, index) => {{
+        const marker = L.circleMarker([item.latitude, item.longitude], {{
+          radius: 6, color: '#ffffff', weight: 2,
+          fillColor: annotationColors[item.label] || '#666666', fillOpacity: 1
+        }});
+        const note = item.note ? '<br>' + item.note : '';
+        marker.bindPopup('<b>' + item.label + '</b>' + note + '<br><small>' +
+          item.latitude.toFixed(6) + ', ' + item.longitude.toFixed(6) + '</small>');
+        marker.addTo({annotation_layer});
+      }});
+    }}
+    drawBeeAnnotations();
+    {map_name}.on('click', function(event) {{
+      if (!document.getElementById('annotation-mode').checked) return;
+      const label = document.getElementById('annotation-class').value;
+      const note = document.getElementById('annotation-note').value.trim();
+      beeAnnotations.push({{
+        longitude: event.latlng.lng, latitude: event.latlng.lat,
+        label: label, note: note, observed_at: new Date().toISOString(),
+        method: 'aerial-map annotation'
+      }});
+      saveBeeAnnotations();
+      drawBeeAnnotations();
+    }});
+    document.getElementById('annotation-undo').onclick = function() {{
+      beeAnnotations.pop(); saveBeeAnnotations(); drawBeeAnnotations();
+    }};
+    document.getElementById('annotation-clear').onclick = function() {{
+      if (confirm('Delete all point annotations for this test map?')) {{
+        beeAnnotations = []; saveBeeAnnotations(); drawBeeAnnotations();
+      }}
+    }};
+    document.getElementById('annotation-export').onclick = function() {{
+      const geojson = {{type: 'FeatureCollection', features: beeAnnotations.map(item => ({{
+        type: 'Feature', geometry: {{type: 'Point', coordinates: [item.longitude, item.latitude]}},
+        properties: {{label: item.label, note: item.note, observed_at: item.observed_at,
+                      method: item.method}}
+      }}))}};
+      const blob = new Blob([JSON.stringify(geojson, null, 2)], {{type: 'application/geo+json'}});
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'bees-{config.get('dataset_id', 'main')}-annotations.geojson';
+      link.click();
+      URL.revokeObjectURL(link.href);
+    }};
+    L.DomEvent.disableClickPropagation(document.getElementById('annotation-panel'));
+    }});
+    """
+    viewer.get_root().script.add_child(folium.Element(annotation_js))
     OUTPUTS.mkdir(exist_ok=True)
     output = OUTPUTS / f"{dataset_prefix(config)}interactive_map.html"
     viewer.save(output)

@@ -75,7 +75,8 @@ prefix, so they cannot overwrite the eventual full-area products.
 Geographic Information Office's current cached orthophotography as its default
 basemap and adds toggleable best-cover, conflict, OSM, and study-boundary
 layers. The imagery is streamed when the HTML file is opened; it is not copied
-into the project.
+into the project. Its point-annotation palette stores provisional labels in the
+browser and exports them as GeoJSON for later segmentation and field work.
 
 ## Next interpretation step
 
