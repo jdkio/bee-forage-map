@@ -26,6 +26,7 @@ Use Jeff's shared Python environment:
 ~/.openclaw/shared/venv/bin/python bees.py preview-cdl
 ~/.openclaw/shared/venv/bin/python bees.py build-truth
 ~/.openclaw/shared/venv/bin/python bees.py preview-truth
+~/.openclaw/shared/venv/bin/python bees.py build-resources --config config_poc_east.json
 ~/.openclaw/shared/venv/bin/python bees.py interactive-map --config config_poc_east.json
 ~/.openclaw/shared/venv/bin/python bees.py preview
 ```
@@ -84,6 +85,13 @@ Keep NLCD's classes as the broad-cover backbone, then combine evidence into a
 separate derived classification with confidence and provenance. High-resolution
 aerial imagery and field visits can later correct that derived layer without
 rewriting the source data.
+
+`build-resources` applies the editable, explicitly provisional archetype curves
+in `resource_model.json` to the fused cover raster. It writes a 36-band resource
+cube (monthly daytime nectar, daytime pollen, and nighttime nectar), seasonal
+map panels, an aggregate annual curve, and metadata containing the model status
+and band order. These scores are scenario assumptions for validation and model
+development, not field measurements.
 
 The aerial-image segmentation experiments and the decision not to require
 parcel-perfect visual classification are recorded in

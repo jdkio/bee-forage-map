@@ -577,6 +577,140 @@ def make_truth_preview(config):
     print(f"Saved {output}")
 
 
+def build_resource_preview(config):
+    """Apply provisional archetype curves and plot seasonal resource capacity."""
+    cover_path = truth_path(config, "cover.tif")
+    if not cover_path.exists():
+        raise FileNotFoundError("Run build-truth first")
+    model_path = ROOT / "resource_model.json"
+    model = load_config(model_path)
+    months = model["months"]
+    channels = ["nectar", "pollen", "night_nectar"]
+    for name, archetype in model["archetypes"].items():
+        for resource in ["nectar", "pollen"]:
+            if len(archetype[resource]) != len(months):
+                raise ValueError(f"{name}.{resource} must have one value per month")
+    for code, mixture in model["truth_code_mixtures"].items():
+        unknown = set(mixture) - set(model["archetypes"])
+        if unknown:
+            raise ValueError(f"Truth code {code} uses unknown archetypes: {sorted(unknown)}")
+        if not np.isclose(sum(mixture.values()), 1):
+            raise ValueError(f"Truth code {code} mixture weights must sum to 1")
+    with rasterio.open(cover_path) as source:
+        cover = source.read(1)
+        profile = source.profile.copy()
+        bounds = source.bounds
+        cell_area = abs(source.transform.a * source.transform.e)
+
+    cube = np.zeros((len(channels), len(months), *cover.shape), dtype=np.float32)
+    curve_by_code = {}
+    for code_text, mixture in model["truth_code_mixtures"].items():
+        code = int(code_text)
+        curves = {channel: np.zeros(len(months), dtype=np.float32) for channel in channels}
+        for archetype_name, fraction in mixture.items():
+            archetype = model["archetypes"][archetype_name]
+            nectar = np.asarray(archetype["nectar"], dtype=np.float32)
+            pollen = np.asarray(archetype["pollen"], dtype=np.float32)
+            curves["nectar"] += fraction * nectar
+            curves["pollen"] += fraction * pollen
+            curves["night_nectar"] += fraction * nectar * archetype["night_fraction"]
+        curve_by_code[code] = curves
+        mask_values = cover == code
+        for channel_index, channel in enumerate(channels):
+            cube[channel_index][:, mask_values] = curves[channel][:, None]
+
+    OUTPUTS.mkdir(exist_ok=True)
+    cube_path = truth_path(config, "resource_cube.tif")
+    cube_profile = profile.copy()
+    cube_profile.update(
+        count=len(channels) * len(months), dtype="float32", nodata=0,
+        compress="deflate",
+    )
+    with rasterio.open(cube_path, "w", **cube_profile) as destination:
+        band = 1
+        for channel_index, channel in enumerate(channels):
+            for month_index, month in enumerate(months):
+                destination.write(cube[channel_index, month_index], band)
+                destination.set_band_description(band, f"{channel}:{month}")
+                band += 1
+
+    totals = cube.sum(axis=(2, 3)) * cell_area
+    extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
+    selected_months = [3, 5, 7, 9]  # Apr, Jun, Aug, Oct
+    fig, axes = plt.subplots(3, len(selected_months), figsize=(18, 13), constrained_layout=True)
+    channel_titles = ["Day nectar", "Day pollen", "Night nectar"]
+    channel_cmaps = ["magma", "viridis", "plasma"]
+    for row, (channel_title, cmap) in enumerate(zip(channel_titles, channel_cmaps)):
+        for column, month_index in enumerate(selected_months):
+            vmax = 0.12 if row == 2 else 1
+            image = axes[row, column].imshow(
+                cube[row, month_index], extent=extent, origin="upper",
+                vmin=0, vmax=vmax, cmap=cmap, interpolation="nearest",
+            )
+            scale_note = " (expanded scale)" if row == 2 else ""
+            axes[row, column].set_title(
+                f"{channel_title} — {months[month_index]}{scale_note}"
+            )
+            axes[row, column].set_axis_off()
+            fig.colorbar(image, ax=axes[row, column], fraction=0.035, pad=0.01)
+    fig.suptitle(
+        "Provisional seasonal floral-resource capacity\n"
+        "Relative per-m² scores from editable archetype assumptions; not field measurements"
+    )
+    seasonal_path = truth_path(config, "resource_seasons_preview.png")
+    fig.savefig(seasonal_path, dpi=160, bbox_inches="tight")
+    plt.close(fig)
+
+    fig, axes = plt.subplots(
+        2, 1, figsize=(12, 8), sharex=True,
+        gridspec_kw={"height_ratios": [3, 1]}, constrained_layout=True,
+    )
+    axes[0].plot(months, totals[0], marker="o", linewidth=2.5, label="Day nectar")
+    axes[0].plot(months, totals[1], marker="o", linewidth=2.5, label="Day pollen")
+    axes[0].fill_between(months, totals[0], alpha=0.12)
+    axes[0].fill_between(months, totals[1], alpha=0.12)
+    axes[0].set_ylabel("Relative capacity × mapped area")
+    axes[0].set_title("Study-area resource calendar — provisional base scenario")
+    axes[0].grid(alpha=0.25)
+    axes[0].legend()
+    axes[1].plot(
+        months, totals[2], marker="o", linewidth=2.5, color="#7b3294",
+        label="Night nectar (expanded scale)",
+    )
+    axes[1].fill_between(months, totals[2], alpha=0.18, color="#7b3294")
+    axes[1].set_ylabel("Night capacity")
+    axes[1].grid(alpha=0.25)
+    axes[1].legend()
+    curve_path = truth_path(config, "resource_annual_curve.png")
+    fig.savefig(curve_path, dpi=180, bbox_inches="tight")
+    plt.close(fig)
+
+    summary = {
+        "status": model["status"],
+        "model": model_path.name,
+        "dataset_id": config.get("dataset_id", "main"),
+        "grid_cell_area_m2": cell_area,
+        "channels": channels,
+        "months": months,
+        "band_order": [f"{channel}:{month}" for channel in channels for month in months],
+        "totals_relative_capacity_area": {
+            channel: {month: float(totals[channel_index, month_index])
+                      for month_index, month in enumerate(months)}
+            for channel_index, channel in enumerate(channels)
+        },
+        "unmapped_truth_codes": sorted(
+            int(code) for code in np.unique(cover)
+            if code != 0 and int(code) not in curve_by_code
+        ),
+    }
+    summary_path = truth_path(config, "resource_info.json")
+    summary_path.write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"Saved {cube_path}")
+    print(f"Saved {seasonal_path}")
+    print(f"Saved {curve_path}")
+    print(f"Saved {summary_path}")
+
+
 def raster_overlay(path, colors, alpha):
     """Reproject a classified raster to WGS84 and return RGBA pixels and bounds."""
     with rasterio.open(path) as source:
@@ -954,6 +1088,7 @@ def main():
         choices=[
             "area", "fetch-osm", "extract-osm-pbf", "fetch-cdl", "fetch-nlcd", "build-truth",
             "preview", "preview-cdl", "preview-nlcd", "preview-truth", "interactive-map",
+            "build-resources",
         ],
     )
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
@@ -989,6 +1124,8 @@ def main():
         make_truth_preview(config)
     elif args.command == "interactive-map":
         make_interactive_map(config)
+    elif args.command == "build-resources":
+        build_resource_preview(config)
 
 
 if __name__ == "__main__":
