@@ -96,3 +96,7 @@ development, not field measurements.
 The aerial-image segmentation experiments and the decision not to require
 parcel-perfect visual classification are recorded in
 [`SEGMENTATION_NOTES.md`](SEGMENTATION_NOTES.md).
+
+The separation between landscape ingestion, the seasonal resource cube, and
+fixed-hive/pollinator simulations is documented in
+[`MODEL_ARCHITECTURE.md`](MODEL_ARCHITECTURE.md).
