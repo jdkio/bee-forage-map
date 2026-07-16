@@ -84,3 +84,7 @@ Keep NLCD's classes as the broad-cover backbone, then combine evidence into a
 separate derived classification with confidence and provenance. High-resolution
 aerial imagery and field visits can later correct that derived layer without
 rewriting the source data.
+
+The aerial-image segmentation experiments and the decision not to require
+parcel-perfect visual classification are recorded in
+[`SEGMENTATION_NOTES.md`](SEGMENTATION_NOTES.md).
