@@ -27,6 +27,7 @@ Use Jeff's shared Python environment:
 ~/.openclaw/shared/venv/bin/python bees.py build-truth
 ~/.openclaw/shared/venv/bin/python bees.py preview-truth
 ~/.openclaw/shared/venv/bin/python bees.py build-resources --config config_poc_east.json
+~/.openclaw/shared/venv/bin/python bees.py build-food-deserts --config config_poc_east.json --month Jun --resource nectar
 ~/.openclaw/shared/venv/bin/python bees.py interactive-map --config config_poc_east.json
 ~/.openclaw/shared/venv/bin/python bees.py preview
 ```
@@ -92,6 +93,14 @@ cube (monthly daytime nectar, daytime pollen, and nighttime nectar), seasonal
 map panels, an aggregate annual curve, and metadata containing the model status
 and band order. These scores are scenario assumptions for validation and model
 development, not field measurements.
+
+`build-food-deserts` makes a deliberately lightweight, relative accessibility
+product for one month and resource channel. It Gaussian-smooths the resource
+map at the editable travel scales in `resource_model.json`, outlines the lowest
+accessibility percentile, and calculates distance to progressively larger
+connected resource patches. These are map-relative food deserts, not colony
+survival predictions. The default lawn mixture is an explicit personal-memory
+guess: one-third manicured, 17/30 slightly weedy, and one-tenth very weedy.
 
 The aerial-image segmentation experiments and the decision not to require
 parcel-perfect visual classification are recorded in

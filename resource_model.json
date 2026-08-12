@@ -5,7 +5,8 @@
   "archetypes": {
     "none": {"nectar": [0,0,0,0,0,0,0,0,0,0,0,0], "pollen": [0,0,0,0,0,0,0,0,0,0,0,0], "night_fraction": 0},
     "lawn_weed_free": {"nectar": [0,0,0,0.01,0.02,0.01,0.01,0.01,0.01,0,0,0], "pollen": [0,0,0,0.01,0.02,0.01,0.01,0.01,0.01,0,0,0], "night_fraction": 0.01},
-    "lawn_mixed": {"nectar": [0,0,0.04,0.22,0.20,0.13,0.18,0.22,0.16,0.06,0,0], "pollen": [0,0,0.06,0.25,0.20,0.12,0.15,0.17,0.12,0.04,0,0], "night_fraction": 0.03},
+    "lawn_slightly_weedy": {"nectar": [0,0,0.03,0.16,0.15,0.10,0.13,0.16,0.12,0.04,0,0], "pollen": [0,0,0.04,0.18,0.15,0.09,0.11,0.12,0.09,0.03,0,0], "night_fraction": 0.02},
+    "lawn_very_weedy": {"nectar": [0,0,0.07,0.38,0.35,0.24,0.32,0.38,0.28,0.11,0,0], "pollen": [0,0,0.10,0.42,0.35,0.22,0.27,0.30,0.21,0.07,0,0], "night_fraction": 0.04},
     "garden_typical": {"nectar": [0,0,0.03,0.22,0.42,0.58,0.70,0.72,0.58,0.30,0.04,0], "pollen": [0,0,0.04,0.25,0.46,0.60,0.68,0.66,0.50,0.24,0.03,0], "night_fraction": 0.08},
     "deciduous_tree": {"nectar": [0,0,0.10,0.62,0.72,0.20,0.05,0.03,0.02,0,0,0], "pollen": [0,0,0.18,0.76,0.80,0.22,0.04,0.02,0.01,0,0,0], "night_fraction": 0.02},
     "evergreen_tree": {"nectar": [0,0,0.01,0.04,0.08,0.05,0.03,0.02,0.01,0,0,0], "pollen": [0,0,0.03,0.18,0.28,0.12,0.03,0.01,0,0,0,0], "night_fraction": 0.01},
@@ -22,10 +23,10 @@
   },
   "truth_code_mixtures": {
     "11": {"none": 1.0},
-    "21": {"lawn_weed_free": 0.30, "lawn_mixed": 0.35, "garden_typical": 0.10, "deciduous_tree": 0.10, "none": 0.15},
-    "22": {"lawn_weed_free": 0.22, "lawn_mixed": 0.25, "garden_typical": 0.08, "deciduous_tree": 0.10, "none": 0.35},
-    "23": {"lawn_weed_free": 0.10, "lawn_mixed": 0.10, "garden_typical": 0.04, "deciduous_tree": 0.06, "none": 0.70},
-    "24": {"lawn_weed_free": 0.03, "lawn_mixed": 0.03, "garden_typical": 0.02, "deciduous_tree": 0.02, "none": 0.90},
+    "21": {"lawn_weed_free": 0.216667, "lawn_slightly_weedy": 0.368333, "lawn_very_weedy": 0.065, "garden_typical": 0.10, "deciduous_tree": 0.10, "none": 0.15},
+    "22": {"lawn_weed_free": 0.156667, "lawn_slightly_weedy": 0.266333, "lawn_very_weedy": 0.047, "garden_typical": 0.08, "deciduous_tree": 0.10, "none": 0.35},
+    "23": {"lawn_weed_free": 0.066667, "lawn_slightly_weedy": 0.113333, "lawn_very_weedy": 0.02, "garden_typical": 0.04, "deciduous_tree": 0.06, "none": 0.70},
+    "24": {"lawn_weed_free": 0.02, "lawn_slightly_weedy": 0.034, "lawn_very_weedy": 0.006, "garden_typical": 0.02, "deciduous_tree": 0.02, "none": 0.90},
     "31": {"none": 1.0},
     "41": {"deciduous_tree": 1.0},
     "42": {"evergreen_tree": 1.0},
@@ -50,5 +51,18 @@
     "300": {"none": 1.0},
     "301": {"none": 1.0},
     "302": {"none": 1.0}
+  },
+  "lawn_guess": {
+    "description": "Jeff's proof-of-principle memory-based guess; deliberately not survey data",
+    "manicured": 0.333333,
+    "slightly_weedy": 0.566667,
+    "very_weedy": 0.1
+  },
+  "food_desert_model": {
+    "description": "Relative visualization settings, not biological starvation thresholds",
+    "gaussian_ranges_m": [250, 500, 1500],
+    "desert_percentile": 20,
+    "flowering_cell_percentile": 50,
+    "patch_resource_percentiles": [0, 50, 75, 90]
   }
 }

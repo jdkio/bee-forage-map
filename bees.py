@@ -18,6 +18,7 @@ import osmium
 import pandas as pd
 import rasterio
 import requests
+from scipy.ndimage import distance_transform_edt, gaussian_filter, label
 from matplotlib.colors import BoundaryNorm, ListedColormap
 from folium.plugins import MousePosition
 from pyproj import Transformer
@@ -711,6 +712,169 @@ def build_resource_preview(config):
     print(f"Saved {summary_path}")
 
 
+def build_food_deserts(config, month_name, resource):
+    """Make relative food-access and multiscale nearest-patch maps."""
+    model = load_config(ROOT / "resource_model.json")
+    settings = model["food_desert_model"]
+    months = model["months"]
+    channels = ["nectar", "pollen", "night_nectar"]
+    if month_name not in months:
+        raise ValueError(f"Unknown month {month_name!r}; choose from {months}")
+    if resource not in channels:
+        raise ValueError(f"Unknown resource {resource!r}; choose from {channels}")
+
+    cube_path = truth_path(config, "resource_cube.tif")
+    if not cube_path.exists():
+        raise FileNotFoundError("Run build-resources first")
+    band = channels.index(resource) * len(months) + months.index(month_name) + 1
+    with rasterio.open(cube_path) as source:
+        food = source.read(band).astype(np.float32)
+        profile = source.profile.copy()
+        bounds = source.bounds
+        transform = source.transform
+    with rasterio.open(truth_path(config, "cover.tif")) as source:
+        study_mask = source.read(1) != 0
+
+    cell_m = float(np.sqrt(abs(transform.a * transform.e)))
+    positive = food[study_mask & (food > 0)]
+    if positive.size == 0:
+        raise ValueError(f"No modeled {resource} is available in {month_name}")
+
+    access_maps = []
+    desert_masks = []
+    access_labels = []
+    mask_float = study_mask.astype(np.float32)
+    desert_percentile = settings["desert_percentile"]
+    for range_m in settings["gaussian_ranges_m"]:
+        sigma = range_m / cell_m
+        weighted_food = gaussian_filter(food * mask_float, sigma=sigma, mode="constant")
+        included_weight = gaussian_filter(mask_float, sigma=sigma, mode="constant")
+        access = np.divide(
+            weighted_food, included_weight,
+            out=np.zeros_like(weighted_food), where=included_weight > 1e-8,
+        )
+        cutoff = np.percentile(access[study_mask], desert_percentile)
+        access_maps.append(access.astype(np.float32))
+        desert_masks.append((study_mask & (access <= cutoff)).astype(np.float32))
+        access_labels.append(f"accessible_food_gaussian_{range_m:g}m")
+
+    flowering_cutoff = np.percentile(
+        positive, settings["flowering_cell_percentile"]
+    )
+    flowering = study_mask & (food >= flowering_cutoff)
+    patch_ids, patch_count = label(flowering, structure=np.ones((3, 3), dtype=np.uint8))
+    patch_totals = np.bincount(patch_ids.ravel(), weights=food.ravel())[1:]
+    positive_patch_totals = patch_totals[patch_totals > 0]
+    if positive_patch_totals.size == 0:
+        raise ValueError("No flowering patches survived the cell threshold")
+
+    distance_maps = []
+    distance_labels = []
+    patch_cutoffs = []
+    for percentile in settings["patch_resource_percentiles"]:
+        cutoff = 0 if percentile == 0 else np.percentile(positive_patch_totals, percentile)
+        keep_ids = np.flatnonzero(patch_totals >= cutoff) + 1
+        kept = np.isin(patch_ids, keep_ids)
+        distance = distance_transform_edt(~kept, sampling=(cell_m, cell_m)).astype(np.float32)
+        distance[~study_mask] = -9999
+        distance_maps.append(distance)
+        distance_labels.append(f"distance_to_patch_p{percentile:g}_m")
+        patch_cutoffs.append({
+            "percentile": percentile,
+            "minimum_relative_patch_resource": float(cutoff),
+            "patches_retained": int(keep_ids.size),
+        })
+
+    layers = [food] + access_maps + desert_masks + distance_maps
+    descriptions = (
+        [f"raw_{resource}_{month_name}"] + access_labels
+        + [f"lowest_{desert_percentile:g}pct_{name}" for name in access_labels]
+        + distance_labels
+    )
+    output_path = truth_path(
+        config, f"food_deserts_{resource}_{month_name.lower()}.tif"
+    )
+    output_profile = profile.copy()
+    output_profile.update(count=len(layers), dtype="float32", nodata=-9999, compress="deflate")
+    with rasterio.open(output_path, "w", **output_profile) as destination:
+        for index, (layer_data, description) in enumerate(zip(layers, descriptions), 1):
+            output = layer_data.astype(np.float32, copy=True)
+            output[~study_mask] = -9999
+            destination.write(output, index)
+            destination.set_band_description(index, description)
+
+    extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
+    columns = max(len(access_maps), len(distance_maps))
+    fig, axes = plt.subplots(2, columns, figsize=(4.8 * columns, 9), constrained_layout=True)
+    for column, (access, range_m) in enumerate(zip(access_maps, settings["gaussian_ranges_m"])):
+        display = np.where(study_mask, access, np.nan)
+        image = axes[0, column].imshow(display, extent=extent, cmap="magma", origin="upper")
+        axes[0, column].set_title(
+            f"{range_m:g} m accessible food\nlowest {desert_percentile:g}% outlined"
+        )
+        axes[0, column].contour(
+            desert_masks[column], levels=[0.5], colors="#46e6ff", linewidths=0.7,
+            extent=extent, origin="upper",
+        )
+        fig.colorbar(image, ax=axes[0, column], fraction=0.04, pad=0.01)
+    next_column = len(access_maps)
+    if next_column < columns:
+        display = np.where(study_mask, food, np.nan)
+        image = axes[0, next_column].imshow(
+            display, extent=extent, cmap="magma", origin="upper"
+        )
+        axes[0, next_column].set_title(f"Raw modeled {resource}\n(before accessibility blur)")
+        fig.colorbar(image, ax=axes[0, next_column], fraction=0.04, pad=0.01)
+        next_column += 1
+    for column in range(next_column, columns):
+        axes[0, column].set_visible(False)
+    for column, (distance, cutoff) in enumerate(zip(distance_maps, patch_cutoffs)):
+        display = np.where(study_mask, distance / 1000, np.nan)
+        vmax = np.nanpercentile(display, 98)
+        image = axes[1, column].imshow(
+            display, extent=extent, cmap="viridis", origin="upper", vmin=0, vmax=vmax
+        )
+        axes[1, column].set_title(
+            f"Distance to patch ≥ p{cutoff['percentile']:g}\n"
+            f"{cutoff['patches_retained']:,} patches retained"
+        )
+        fig.colorbar(image, ax=axes[1, column], fraction=0.04, pad=0.01, label="km")
+    for ax in axes.flat:
+        if ax.get_visible():
+            ax.set_axis_off()
+    fig.suptitle(
+        f"Relative {resource} food deserts — {month_name}\n"
+        "Toy accessibility model; percentiles describe this map, not starvation"
+    )
+    preview_path = truth_path(
+        config, f"food_deserts_{resource}_{month_name.lower()}_preview.png"
+    )
+    fig.savefig(preview_path, dpi=170, bbox_inches="tight")
+    plt.close(fig)
+
+    info = {
+        "status": "proof-of-principle relative food-desert model",
+        "month": month_name,
+        "resource": resource,
+        "source_cube": cube_path.name,
+        "cell_size_m": cell_m,
+        "flowering_cell_cutoff_percentile": settings["flowering_cell_percentile"],
+        "flowering_cell_cutoff_value": float(flowering_cutoff),
+        "connected_patches": int(patch_count),
+        "gaussian_ranges_m": settings["gaussian_ranges_m"],
+        "desert_percentile": desert_percentile,
+        "patch_ladder": patch_cutoffs,
+        "bands": descriptions,
+    }
+    info_path = truth_path(
+        config, f"food_deserts_{resource}_{month_name.lower()}_info.json"
+    )
+    info_path.write_text(json.dumps(info, indent=2) + "\n")
+    print(f"Saved {output_path}")
+    print(f"Saved {preview_path}")
+    print(f"Saved {info_path}")
+
+
 def raster_overlay(path, colors, alpha):
     """Reproject a classified raster to WGS84 and return RGBA pixels and bounds."""
     with rasterio.open(path) as source:
@@ -1089,6 +1253,7 @@ def main():
             "area", "fetch-osm", "extract-osm-pbf", "fetch-cdl", "fetch-nlcd", "build-truth",
             "preview", "preview-cdl", "preview-nlcd", "preview-truth", "interactive-map",
             "build-resources",
+            "build-food-deserts",
         ],
     )
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
@@ -1096,6 +1261,11 @@ def main():
     parser.add_argument("--osm-tiles", type=int, help="Override OSM tiles per side")
     parser.add_argument("--osm-layer", choices=list(OSM_QUERIES), help="Fetch one OSM layer")
     parser.add_argument("--force", action="store_true", help="Replace existing downloaded layers")
+    parser.add_argument("--month", default="Jun", help="Month for food-desert maps (default: Jun)")
+    parser.add_argument(
+        "--resource", choices=["nectar", "pollen", "night_nectar"], default="nectar",
+        help="Resource channel for food-desert maps (default: nectar)",
+    )
     args = parser.parse_args()
     config = load_config(args.config)
     if args.radius_miles is not None:
@@ -1126,6 +1296,8 @@ def main():
         make_interactive_map(config)
     elif args.command == "build-resources":
         build_resource_preview(config)
+    elif args.command == "build-food-deserts":
+        build_food_deserts(config, args.month, args.resource)
 
 
 if __name__ == "__main__":
