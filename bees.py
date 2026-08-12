@@ -803,6 +803,25 @@ def build_food_deserts(config, month_name, resource):
             destination.write(output, index)
             destination.set_band_description(index, description)
 
+    # The multiband stack is convenient in GIS software but generic image
+    # viewers usually cannot sensibly display layers with such different units.
+    # Write each band separately as a straightforward, viewable analysis layer.
+    layer_directory = OUTPUTS / (
+        f"{dataset_prefix(config)}food_deserts_{resource}_{month_name.lower()}_layers"
+    )
+    layer_directory.mkdir(exist_ok=True)
+    layer_profile = output_profile.copy()
+    layer_profile.update(count=1)
+    layer_paths = []
+    for layer_data, description in zip(layers, descriptions):
+        layer_path = layer_directory / f"{description}.tif"
+        output = layer_data.astype(np.float32, copy=True)
+        output[~study_mask] = -9999
+        with rasterio.open(layer_path, "w", **layer_profile) as destination:
+            destination.write(output, 1)
+            destination.set_band_description(1, description)
+        layer_paths.append(str(layer_path.relative_to(ROOT)))
+
     extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
     columns = max(len(access_maps), len(distance_maps))
     fig, axes = plt.subplots(2, columns, figsize=(4.8 * columns, 9), constrained_layout=True)
@@ -865,12 +884,14 @@ def build_food_deserts(config, month_name, resource):
         "desert_percentile": desert_percentile,
         "patch_ladder": patch_cutoffs,
         "bands": descriptions,
+        "single_band_layers": layer_paths,
     }
     info_path = truth_path(
         config, f"food_deserts_{resource}_{month_name.lower()}_info.json"
     )
     info_path.write_text(json.dumps(info, indent=2) + "\n")
     print(f"Saved {output_path}")
+    print(f"Saved {len(layer_paths)} individual layers under {layer_directory}")
     print(f"Saved {preview_path}")
     print(f"Saved {info_path}")
 

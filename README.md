@@ -101,6 +101,9 @@ accessibility percentile, and calculates distance to progressively larger
 connected resource patches. These are map-relative food deserts, not colony
 survival predictions. The default lawn mixture is an explicit personal-memory
 guess: one-third manicured, 17/30 slightly weedy, and one-tenth very weedy.
+The combined GeoTIFF is an analytical stack whose bands use different units;
+generic image viewers may show it as blank. The command also writes ordinary
+single-band GeoTIFFs in a neighboring `_layers` directory for easier viewing.
 
 The aerial-image segmentation experiments and the decision not to require
 parcel-perfect visual classification are recorded in
