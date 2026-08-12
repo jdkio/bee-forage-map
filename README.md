@@ -28,6 +28,7 @@ Use Jeff's shared Python environment:
 ~/.openclaw/shared/venv/bin/python bees.py preview-truth
 ~/.openclaw/shared/venv/bin/python bees.py build-resources --config config_poc_east.json
 ~/.openclaw/shared/venv/bin/python bees.py build-food-deserts --config config_poc_east.json --month Jun --resource nectar
+~/.openclaw/shared/venv/bin/python bees.py build-food-connectivity --config config_poc_east.json --month Jun --resource nectar
 ~/.openclaw/shared/venv/bin/python bees.py interactive-map --config config_poc_east.json
 ~/.openclaw/shared/venv/bin/python bees.py preview
 ```
@@ -104,6 +105,13 @@ guess: one-third manicured, 17/30 slightly weedy, and one-tenth very weedy.
 The combined GeoTIFF is an analytical stack whose bands use different units;
 generic image viewers may show it as blank. The command also writes ordinary
 single-band GeoTIFFs in a neighboring `_layers` directory for easier viewing.
+
+`build-food-connectivity` treats the larger flowering patches as food islands
+and joins them when the empty gap between their edges is below a configurable
+distance. Its map ladder shows how many separate food neighborhoods remain as
+the allowed crossing gap grows. A deliberately loose bridge layer marks empty
+cells lying near at least two otherwise separate networks. This is exploratory
+landscape geometry, not a claim that a pollinator can or cannot cross a line.
 
 The aerial-image segmentation experiments and the decision not to require
 parcel-perfect visual classification are recorded in

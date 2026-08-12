@@ -18,7 +18,7 @@ import osmium
 import pandas as pd
 import rasterio
 import requests
-from scipy.ndimage import distance_transform_edt, gaussian_filter, label
+from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label
 from matplotlib.colors import BoundaryNorm, ListedColormap
 from folium.plugins import MousePosition
 from pyproj import Transformer
@@ -896,6 +896,199 @@ def build_food_deserts(config, month_name, resource):
     print(f"Saved {info_path}")
 
 
+def build_food_connectivity(config, month_name, resource):
+    """Connect substantial food patches across a ladder of tolerated gaps."""
+    model = load_config(ROOT / "resource_model.json")
+    settings = model["food_desert_model"]
+    months = model["months"]
+    channels = ["nectar", "pollen", "night_nectar"]
+    if month_name not in months:
+        raise ValueError(f"Unknown month {month_name!r}; choose from {months}")
+    if resource not in channels:
+        raise ValueError(f"Unknown resource {resource!r}; choose from {channels}")
+
+    cube_path = truth_path(config, "resource_cube.tif")
+    if not cube_path.exists():
+        raise FileNotFoundError("Run build-resources first")
+    band = channels.index(resource) * len(months) + months.index(month_name) + 1
+    with rasterio.open(cube_path) as source:
+        food = source.read(band).astype(np.float32)
+        profile = source.profile.copy()
+        bounds = source.bounds
+        transform = source.transform
+    with rasterio.open(truth_path(config, "cover.tif")) as source:
+        study_mask = source.read(1) != 0
+
+    cell_m = float(np.sqrt(abs(transform.a * transform.e)))
+    positive = food[study_mask & (food > 0)]
+    flowering_cutoff = np.percentile(positive, settings["flowering_cell_percentile"])
+    flowering = study_mask & (food >= flowering_cutoff)
+    patch_ids, patch_count = label(flowering, structure=np.ones((3, 3), dtype=np.uint8))
+    patch_totals = np.bincount(patch_ids.ravel(), weights=food.ravel())[1:]
+    patch_percentile = settings["connectivity_patch_percentile"]
+    patch_cutoff = np.percentile(patch_totals[patch_totals > 0], patch_percentile)
+    keep_ids = np.flatnonzero(patch_totals >= patch_cutoff) + 1
+    substantial = np.isin(patch_ids, keep_ids)
+
+    gap_maps = []
+    expanded_maps = []
+    summaries = []
+    structure = np.ones((3, 3), dtype=np.uint8)
+    for gap_m in settings["connectivity_gaps_m"]:
+        # Expanding each patch by half the tolerated gap joins patches whose
+        # nearest edges are approximately gap_m apart.
+        radius_cells = int(np.ceil((gap_m / 2) / cell_m))
+        expanded = binary_dilation(substantial, structure=structure, iterations=radius_cells)
+        expanded &= study_mask
+        network_ids, network_count = label(expanded, structure=structure)
+        source_networks = np.where(substantial, network_ids, 0).astype(np.float32)
+        network_food = np.bincount(
+            network_ids[substantial], weights=food[substantial], minlength=network_count + 1
+        )[1:]
+        rank_order = np.argsort(network_food)[::-1]
+        rank_by_id = np.zeros(network_count + 1, dtype=np.int32)
+        rank_by_id[rank_order + 1] = np.arange(1, network_count + 1)
+        source_networks = np.where(
+            substantial, rank_by_id[network_ids], 0
+        ).astype(np.float32)
+        total_food = network_food.sum()
+        largest_share = float(network_food.max() / total_food) if total_food else 0
+        gap_maps.append(source_networks)
+        expanded_maps.append(expanded)
+        summaries.append({
+            "maximum_gap_m": gap_m,
+            "network_count": int(network_count),
+            "largest_network_resource_share": largest_share,
+        })
+
+    bridge_base_gap = settings["bridge_base_gap_m"]
+    bridge_radius_m = settings["bridge_search_radius_m"]
+    radius_cells = int(np.ceil((bridge_base_gap / 2) / cell_m))
+    base_expanded = binary_dilation(substantial, structure=structure, iterations=radius_cells)
+    base_expanded &= study_mask
+    base_networks, base_count = label(base_expanded, structure=structure)
+    bridge_count = np.zeros(food.shape, dtype=np.uint16)
+    bridge_radius_cells = int(np.ceil(bridge_radius_m / cell_m))
+    for network_id in range(1, base_count + 1):
+        near_network = binary_dilation(
+            base_networks == network_id,
+            structure=structure,
+            iterations=bridge_radius_cells,
+        )
+        bridge_count += near_network
+    bridge_opportunity = (
+        study_mask & ~base_expanded & (bridge_count >= 2)
+    ).astype(np.float32)
+
+    layers = gap_maps + [bridge_opportunity]
+    descriptions = [
+        f"food_networks_gap_{gap_m:g}m" for gap_m in settings["connectivity_gaps_m"]
+    ] + [f"bridge_opportunities_{bridge_base_gap:g}m_base_{bridge_radius_m:g}m_search"]
+    output_path = truth_path(
+        config, f"food_connectivity_{resource}_{month_name.lower()}.tif"
+    )
+    output_profile = profile.copy()
+    output_profile.update(count=len(layers), dtype="float32", nodata=-9999, compress="deflate")
+    with rasterio.open(output_path, "w", **output_profile) as destination:
+        for index, (layer_data, description) in enumerate(zip(layers, descriptions), 1):
+            output = layer_data.astype(np.float32, copy=True)
+            output[~study_mask] = -9999
+            destination.write(output, index)
+            destination.set_band_description(index, description)
+
+    layer_directory = OUTPUTS / (
+        f"{dataset_prefix(config)}food_connectivity_{resource}_{month_name.lower()}_layers"
+    )
+    layer_directory.mkdir(exist_ok=True)
+    layer_profile = output_profile.copy()
+    layer_profile.update(count=1)
+    for layer_data, description in zip(layers, descriptions):
+        output = layer_data.astype(np.float32, copy=True)
+        output[~study_mask] = -9999
+        with rasterio.open(layer_directory / f"{description}.tif", "w", **layer_profile) as destination:
+            destination.write(output, 1)
+            destination.set_band_description(1, description)
+
+    extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
+    columns = len(gap_maps)
+    fig, axes = plt.subplots(2, columns, figsize=(5.2 * columns, 11.5))
+    fig.subplots_adjust(left=0.015, right=0.985, bottom=0.035, top=0.88, hspace=0.32, wspace=0.08)
+    rng = np.random.default_rng(531)
+    for column, (network_map, summary) in enumerate(zip(gap_maps, summaries)):
+        count = summary["network_count"]
+        colors = plt.cm.turbo(np.linspace(0.05, 0.95, max(count, 1)))
+        colors = colors[rng.permutation(max(count, 1))]
+        colors[0] = [1.0, 0.22, 0.05, 1.0]  # Largest food neighborhood.
+        colors = np.vstack(([0, 0, 0, 0], colors))
+        display = np.ma.masked_where(network_map == 0, network_map)
+        axes[0, column].imshow(
+            np.where(study_mask, food, np.nan), extent=extent, cmap="Greys", origin="upper",
+            alpha=0.22,
+        )
+        axes[0, column].imshow(
+            display, extent=extent, cmap=ListedColormap(colors), origin="upper",
+            interpolation="nearest",
+        )
+        axes[0, column].set_title(
+            f"Cross gaps ≤ {summary['maximum_gap_m']:g} m\n"
+            f"{count:,} networks · largest has {summary['largest_network_resource_share']:.0%} of food"
+        )
+
+    access = gaussian_filter(food * study_mask, sigma=250 / cell_m, mode="constant")
+    for column, (expanded, summary) in enumerate(zip(expanded_maps, summaries)):
+        axes[1, column].imshow(
+            np.where(study_mask, access, np.nan), extent=extent, cmap="magma", origin="upper"
+        )
+        axes[1, column].contour(
+            expanded, levels=[0.5], colors="white", linewidths=0.45,
+            extent=extent, origin="upper",
+        )
+        axes[1, column].contour(
+            bridge_opportunity, levels=[0.5], colors="#33eeff", linewidths=0.8,
+            extent=extent, origin="upper",
+        )
+        axes[1, column].set_title(
+            f"{summary['maximum_gap_m']:g} m neighborhood edges in white\n"
+            f"bridge opportunities in cyan"
+        )
+    for ax in axes.flat:
+        ax.set_axis_off()
+    fig.suptitle(
+        f"Food-neighborhood connectivity — {resource}, {month_name}\n"
+        f"Top {100 - patch_percentile:g}% of patches by resource; gap tolerance is exploratory"
+    )
+    preview_path = truth_path(
+        config, f"food_connectivity_{resource}_{month_name.lower()}_preview.png"
+    )
+    fig.savefig(preview_path, dpi=170, bbox_inches="tight")
+    plt.close(fig)
+
+    info = {
+        "status": "proof-of-principle food-network percolation model",
+        "month": month_name,
+        "resource": resource,
+        "flowering_cell_cutoff_percentile": settings["flowering_cell_percentile"],
+        "connectivity_patch_percentile": patch_percentile,
+        "source_patch_count": int(patch_count),
+        "substantial_patch_count": int(keep_ids.size),
+        "network_ladder": summaries,
+        "bridge_definition": {
+            "base_gap_m": bridge_base_gap,
+            "search_radius_m": bridge_radius_m,
+            "candidate_cells": int(bridge_opportunity.sum()),
+        },
+        "bands": descriptions,
+    }
+    info_path = truth_path(
+        config, f"food_connectivity_{resource}_{month_name.lower()}_info.json"
+    )
+    info_path.write_text(json.dumps(info, indent=2) + "\n")
+    print(f"Saved {output_path}")
+    print(f"Saved {len(layers)} individual layers under {layer_directory}")
+    print(f"Saved {preview_path}")
+    print(f"Saved {info_path}")
+
+
 def raster_overlay(path, colors, alpha):
     """Reproject a classified raster to WGS84 and return RGBA pixels and bounds."""
     with rasterio.open(path) as source:
@@ -1275,6 +1468,7 @@ def main():
             "preview", "preview-cdl", "preview-nlcd", "preview-truth", "interactive-map",
             "build-resources",
             "build-food-deserts",
+            "build-food-connectivity",
         ],
     )
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
@@ -1319,6 +1513,8 @@ def main():
         build_resource_preview(config)
     elif args.command == "build-food-deserts":
         build_food_deserts(config, args.month, args.resource)
+    elif args.command == "build-food-connectivity":
+        build_food_connectivity(config, args.month, args.resource)
 
 
 if __name__ == "__main__":

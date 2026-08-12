@@ -63,6 +63,10 @@
     "gaussian_ranges_m": [250, 500, 1500],
     "desert_percentile": 20,
     "flowering_cell_percentile": 50,
-    "patch_resource_percentiles": [0, 50, 75, 90]
+    "patch_resource_percentiles": [0, 50, 75, 90],
+    "connectivity_patch_percentile": 90,
+    "connectivity_gaps_m": [25, 50, 100, 250],
+    "bridge_base_gap_m": 50,
+    "bridge_search_radius_m": 100
   }
 }
