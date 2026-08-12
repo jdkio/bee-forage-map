@@ -113,6 +113,10 @@ distance. Its map ladder shows how many separate food neighborhoods remain as
 the allowed crossing gap grows. A deliberately loose bridge layer marks empty
 cells lying near at least two otherwise separate networks. This is exploratory
 landscape geometry, not a claim that a pollinator can or cannot cross a line.
+It also erodes the selected food mask to create broad core islands. Narrow food
+connections remain visible in grey as corridors. Islands in the same larger
+network share a hue, while lighter/darker shades distinguish dependent islands;
+weaker or thinner estimated connections produce larger shade changes.
 
 The aerial-image segmentation experiments and the decision not to require
 parcel-perfect visual classification are recorded in

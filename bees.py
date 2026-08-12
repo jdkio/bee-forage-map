@@ -18,7 +18,7 @@ import osmium
 import pandas as pd
 import rasterio
 import requests
-from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label
+from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, gaussian_filter, label
 from matplotlib.colors import BoundaryNorm, ListedColormap, to_rgba
 from folium.plugins import MousePosition
 from pyproj import Transformer
@@ -110,6 +110,21 @@ def save_food_network_png(path, network_map, valid_mask, count):
     for network_rank in range(1, count + 1):
         rgba[valid_mask & (network_map == network_rank)] = colors[network_rank - 1]
     plt.imsave(path, rgba)
+
+
+def core_island_rgba(core_map, network_map, island_shades, network_count):
+    """Color eroded food islands by network hue and within-network shade."""
+    rgba = np.zeros((*core_map.shape, 4), dtype=np.float32)
+    network_colors = food_network_colors(network_count)
+    for island_id, (network_id, shade) in island_shades.items():
+        base = network_colors[network_id - 1, :3]
+        if shade >= 0:
+            color = base + (1 - base) * shade
+        else:
+            color = base * (1 + shade)
+        rgba[core_map == island_id, :3] = np.clip(color, 0, 1)
+        rgba[core_map == island_id, 3] = 1
+    return rgba
 
 
 def study_area(config):
@@ -989,6 +1004,23 @@ def build_food_connectivity(config, month_name, resource):
     keep_ids = np.flatnonzero(patch_totals >= patch_cutoff) + 1
     substantial = np.isin(patch_ids, keep_ids)
 
+    # Erosion turns broad food regions into cores and removes narrow necks.
+    # The original mask remains available as corridor/context rather than being
+    # silently treated as part of a core island.
+    core_erosion_m = settings["core_erosion_m"]
+    core_iterations = max(1, int(np.ceil(core_erosion_m / cell_m)))
+    eroded = binary_erosion(substantial, structure=np.ones((3, 3)), iterations=core_iterations)
+    provisional_cores, provisional_count = label(
+        eroded, structure=np.ones((3, 3), dtype=np.uint8)
+    )
+    provisional_sizes = np.bincount(provisional_cores.ravel())
+    minimum_core_cells = max(
+        1, int(np.ceil(settings["minimum_core_area_m2"] / (cell_m * cell_m)))
+    )
+    eroded &= provisional_sizes[provisional_cores] >= minimum_core_cells
+    core_ids, core_count = label(eroded, structure=np.ones((3, 3), dtype=np.uint8))
+    core_food = np.bincount(core_ids.ravel(), weights=food.ravel(), minlength=core_count + 1)
+
     gap_maps = []
     expanded_maps = []
     summaries = []
@@ -1026,6 +1058,73 @@ def build_food_connectivity(config, month_name, resource):
     base_expanded = binary_dilation(substantial, structure=structure, iterations=radius_cells)
     base_expanded &= study_mask
     base_networks, base_count = label(base_expanded, structure=structure)
+
+    # Assign each core to the gap-connected network containing it. Within a
+    # network, attach smaller islands to the best larger candidate. Actual food
+    # corridors outrank open gaps; broader surviving corridors outrank thinner
+    # ones. Shade differences increase as that connection weakens.
+    core_network = np.zeros(core_count + 1, dtype=np.int32)
+    for core_id in range(1, core_count + 1):
+        values = base_networks[core_ids == core_id]
+        values = values[values > 0]
+        if values.size:
+            core_network[core_id] = np.bincount(values).argmax()
+    erosion_labels = []
+    for erosion_cells in range(core_iterations + 1):
+        mask_at_width = substantial if erosion_cells == 0 else binary_erosion(
+            substantial, structure=structure, iterations=erosion_cells
+        )
+        erosion_labels.append(label(mask_at_width, structure=structure)[0])
+    core_gap_distances = np.full((core_count + 1, core_count + 1), np.inf)
+    for parent_id in range(1, core_count + 1):
+        distance_to_parent = distance_transform_edt(
+            core_ids != parent_id, sampling=(cell_m, cell_m)
+        )
+        for island_id in range(1, core_count + 1):
+            if island_id != parent_id:
+                core_gap_distances[island_id, parent_id] = float(
+                    distance_to_parent[core_ids == island_id].min()
+                )
+    island_shades = {}
+    island_connections = []
+    for network_id in range(1, base_count + 1):
+        islands = np.flatnonzero(core_network == network_id)
+        islands = islands[islands > 0]
+        islands = islands[np.argsort(core_food[islands])[::-1]]
+        if not islands.size:
+            continue
+        island_shades[int(islands[0])] = (network_id, 0.0)
+        larger = [int(islands[0])]
+        for order, island_id in enumerate(islands[1:], 1):
+            best_parent = larger[0]
+            best_width = -1.0
+            best_gap = np.inf
+            island_mask = core_ids == island_id
+            for parent_id in larger:
+                parent_mask = core_ids == parent_id
+                corridor_width = 0.0
+                for erosion_cells, labels_at_width in enumerate(erosion_labels):
+                    a = labels_at_width[island_mask]
+                    b = labels_at_width[parent_mask]
+                    a = a[a > 0]
+                    b = b[b > 0]
+                    if a.size and b.size and np.intersect1d(a, b).size:
+                        corridor_width = 2 * erosion_cells * cell_m
+                gap = core_gap_distances[island_id, parent_id]
+                if corridor_width > best_width or (corridor_width == best_width and gap < best_gap):
+                    best_parent, best_width, best_gap = parent_id, corridor_width, gap
+            weakness = 1 - min(best_width / max(2 * core_erosion_m, cell_m), 1)
+            if best_width == 0:
+                weakness = min(1.0, 0.55 + best_gap / max(2 * bridge_radius_m, cell_m) * 0.45)
+            direction = 1 if order % 2 else -1
+            shade = direction * (0.16 + 0.52 * weakness)
+            island_shades[int(island_id)] = (network_id, float(shade))
+            island_connections.append({
+                "island": int(island_id), "parent": int(best_parent),
+                "network": int(network_id), "corridor_width_m": float(best_width),
+                "core_gap_m": best_gap, "shade": float(shade),
+            })
+            larger.append(int(island_id))
     bridge_count = np.zeros(food.shape, dtype=np.uint16)
     bridge_radius_cells = int(np.ceil(bridge_radius_m / cell_m))
     for network_id in range(1, base_count + 1):
@@ -1038,6 +1137,9 @@ def build_food_connectivity(config, month_name, resource):
     bridge_opportunity = (
         study_mask & ~base_expanded & (bridge_count >= 2)
     ).astype(np.float32)
+
+    island_rgba = core_island_rgba(core_ids, base_networks, island_shades, base_count)
+    corridor_mask = substantial & (core_ids == 0)
 
     layers = gap_maps + [bridge_opportunity]
     descriptions = [
@@ -1078,6 +1180,13 @@ def build_food_connectivity(config, month_name, resource):
                 layer_directory / f"{description}.png", png_values, study_mask,
                 cmap="cool",
             )
+    island_png_path = layer_directory / (
+        f"core_islands_{core_erosion_m:g}m_erosion_in_{bridge_base_gap:g}m_networks.png"
+    )
+    corridor_context = np.zeros((*food.shape, 4), dtype=np.float32)
+    corridor_context[corridor_mask] = [0.55, 0.55, 0.55, 0.8]
+    corridor_context[core_ids > 0] = island_rgba[core_ids > 0]
+    plt.imsave(island_png_path, corridor_context)
 
     extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
     columns = len(gap_maps)
@@ -1130,6 +1239,23 @@ def build_food_connectivity(config, month_name, resource):
     fig.savefig(preview_path, dpi=170, bbox_inches="tight")
     plt.close(fig)
 
+    fig, ax = plt.subplots(figsize=(9, 9), constrained_layout=True)
+    ax.imshow(np.where(study_mask, food, np.nan), extent=extent, cmap="Greys", origin="upper", alpha=0.16)
+    corridor_display = np.zeros((*food.shape, 4), dtype=np.float32)
+    corridor_display[corridor_mask] = [0.42, 0.42, 0.42, 0.65]
+    corridor_display[core_ids > 0] = island_rgba[core_ids > 0]
+    ax.imshow(corridor_display, extent=extent, origin="upper", interpolation="nearest")
+    ax.set_title(
+        f"Core food islands within {bridge_base_gap:g} m networks — {resource}, {month_name}\n"
+        f"{core_erosion_m:g} m erosion; grey is narrow food corridor, related colors share a network"
+    )
+    ax.set_axis_off()
+    core_preview_path = truth_path(
+        config, f"food_core_islands_{resource}_{month_name.lower()}_preview.png"
+    )
+    fig.savefig(core_preview_path, dpi=190, bbox_inches="tight")
+    plt.close(fig)
+
     info = {
         "status": "proof-of-principle food-network percolation model",
         "month": month_name,
@@ -1138,6 +1264,14 @@ def build_food_connectivity(config, month_name, resource):
         "connectivity_patch_percentile": patch_percentile,
         "source_patch_count": int(patch_count),
         "substantial_patch_count": int(keep_ids.size),
+        "core_islands": {
+            "erosion_m": core_erosion_m,
+            "minimum_area_m2": settings["minimum_core_area_m2"],
+            "count": int(core_count),
+            "network_gap_m": bridge_base_gap,
+            "connections": island_connections,
+            "png": str(island_png_path.relative_to(ROOT)),
+        },
         "network_ladder": summaries,
         "bridge_definition": {
             "base_gap_m": bridge_base_gap,
@@ -1157,6 +1291,7 @@ def build_food_connectivity(config, month_name, resource):
     print(f"Saved {output_path}")
     print(f"Saved {len(layers)} individual GeoTIFF and PNG layers under {layer_directory}")
     print(f"Saved {preview_path}")
+    print(f"Saved {core_preview_path}")
     print(f"Saved {info_path}")
 
 
