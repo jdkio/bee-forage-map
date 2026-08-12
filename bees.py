@@ -68,6 +68,28 @@ def truth_path(config, name):
     return OUTPUTS / f"{dataset_prefix(config)}truth_{name}"
 
 
+def save_colored_layer_png(path, values, valid_mask, cmap="viridis", categorical=False):
+    """Save a full-resolution analysis layer as an ordinary transparent PNG."""
+    rgba = np.zeros((*values.shape, 4), dtype=np.float32)
+    valid = valid_mask & np.isfinite(values)
+    if not np.any(valid):
+        plt.imsave(path, rgba)
+        return
+    if categorical:
+        maximum = max(int(np.nanmax(values[valid])), 1)
+        normalized = np.mod(values, maximum + 1) / maximum
+    else:
+        low, high = np.nanpercentile(values[valid], [1, 99])
+        if np.isclose(low, high):
+            low, high = float(np.nanmin(values[valid])), float(np.nanmax(values[valid]))
+        if np.isclose(low, high):
+            high = low + 1
+        normalized = np.clip((values - low) / (high - low), 0, 1)
+    rgba[valid] = plt.get_cmap(cmap)(normalized[valid])
+    rgba[valid, 3] = 1
+    plt.imsave(path, rgba)
+
+
 def study_area(config):
     center = config["center"]
     point = gpd.GeoSeries(
@@ -805,7 +827,7 @@ def build_food_deserts(config, month_name, resource):
 
     # The multiband stack is convenient in GIS software but generic image
     # viewers usually cannot sensibly display layers with such different units.
-    # Write each band separately as a straightforward, viewable analysis layer.
+    # Keep single-band GIS layers and also write ordinary full-resolution PNGs.
     layer_directory = OUTPUTS / (
         f"{dataset_prefix(config)}food_deserts_{resource}_{month_name.lower()}_layers"
     )
@@ -821,6 +843,17 @@ def build_food_deserts(config, month_name, resource):
             destination.write(output, 1)
             destination.set_band_description(1, description)
         layer_paths.append(str(layer_path.relative_to(ROOT)))
+        if description.startswith("lowest_"):
+            png_values = np.where(layer_data > 0, 1.0, np.nan)
+            save_colored_layer_png(
+                layer_directory / f"{description}.png", png_values, study_mask,
+                cmap="cool",
+            )
+        else:
+            cmap = "magma" if "food" in description else "viridis"
+            save_colored_layer_png(
+                layer_directory / f"{description}.png", layer_data, study_mask, cmap=cmap
+            )
 
     extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
     columns = max(len(access_maps), len(distance_maps))
@@ -885,13 +918,17 @@ def build_food_deserts(config, month_name, resource):
         "patch_ladder": patch_cutoffs,
         "bands": descriptions,
         "single_band_layers": layer_paths,
+        "png_layers": [
+            str((layer_directory / f"{description}.png").relative_to(ROOT))
+            for description in descriptions
+        ],
     }
     info_path = truth_path(
         config, f"food_deserts_{resource}_{month_name.lower()}_info.json"
     )
     info_path.write_text(json.dumps(info, indent=2) + "\n")
     print(f"Saved {output_path}")
-    print(f"Saved {len(layer_paths)} individual layers under {layer_directory}")
+    print(f"Saved {len(layer_paths)} individual GeoTIFF and PNG layers under {layer_directory}")
     print(f"Saved {preview_path}")
     print(f"Saved {info_path}")
 
@@ -1008,6 +1045,18 @@ def build_food_connectivity(config, month_name, resource):
         with rasterio.open(layer_directory / f"{description}.tif", "w", **layer_profile) as destination:
             destination.write(output, 1)
             destination.set_band_description(1, description)
+        if description.startswith("food_networks_"):
+            png_values = np.where(layer_data > 0, layer_data, np.nan)
+            save_colored_layer_png(
+                layer_directory / f"{description}.png", png_values, study_mask,
+                cmap="turbo", categorical=True,
+            )
+        else:
+            png_values = np.where(layer_data > 0, 1.0, np.nan)
+            save_colored_layer_png(
+                layer_directory / f"{description}.png", png_values, study_mask,
+                cmap="cool",
+            )
 
     extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
     columns = len(gap_maps)
@@ -1078,13 +1127,17 @@ def build_food_connectivity(config, month_name, resource):
             "candidate_cells": int(bridge_opportunity.sum()),
         },
         "bands": descriptions,
+        "png_layers": [
+            str((layer_directory / f"{description}.png").relative_to(ROOT))
+            for description in descriptions
+        ],
     }
     info_path = truth_path(
         config, f"food_connectivity_{resource}_{month_name.lower()}_info.json"
     )
     info_path.write_text(json.dumps(info, indent=2) + "\n")
     print(f"Saved {output_path}")
-    print(f"Saved {len(layers)} individual layers under {layer_directory}")
+    print(f"Saved {len(layers)} individual GeoTIFF and PNG layers under {layer_directory}")
     print(f"Saved {preview_path}")
     print(f"Saved {info_path}")
 

@@ -103,8 +103,9 @@ connected resource patches. These are map-relative food deserts, not colony
 survival predictions. The default lawn mixture is an explicit personal-memory
 guess: one-third manicured, 17/30 slightly weedy, and one-tenth very weedy.
 The combined GeoTIFF is an analytical stack whose bands use different units;
-generic image viewers may show it as blank. The command also writes ordinary
-single-band GeoTIFFs in a neighboring `_layers` directory for easier viewing.
+generic image viewers may show it as blank. The command also writes each layer
+as a full-resolution colored PNG for ordinary viewing and as a single-band
+GeoTIFF for GIS use in a neighboring `_layers` directory.
 
 `build-food-connectivity` treats the larger flowering patches as food islands
 and joins them when the empty gap between their edges is below a configurable
