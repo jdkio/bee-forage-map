@@ -19,7 +19,7 @@ import pandas as pd
 import rasterio
 import requests
 from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filter, label
-from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.colors import BoundaryNorm, ListedColormap, to_rgba
 from folium.plugins import MousePosition
 from pyproj import Transformer
 from rasterio.features import rasterize
@@ -87,6 +87,28 @@ def save_colored_layer_png(path, values, valid_mask, cmap="viridis", categorical
         normalized = np.clip((values - low) / (high - low), 0, 1)
     rgba[valid] = plt.get_cmap(cmap)(normalized[valid])
     rgba[valid, 3] = 1
+    plt.imsave(path, rgba)
+
+
+def food_network_colors(count):
+    """Return the fixed high-contrast rank palette used in every network plot."""
+    base = [
+        "#f03b20", "#2166ac", "#1a9850", "#762a83", "#fdae61",
+        "#00a6ca", "#d73027", "#7b3294", "#4d9221", "#e08214",
+        "#0571b0", "#c51b7d", "#5aae61", "#b35806", "#01665e",
+    ]
+    if count > len(base):
+        extra = [plt.get_cmap("turbo")(x) for x in np.linspace(0.05, 0.95, count - len(base))]
+        base.extend(extra)
+    return np.asarray([to_rgba(color) for color in base[:count]])
+
+
+def save_food_network_png(path, network_map, valid_mask, count):
+    """Save ranked food networks with the same colors used in the preview."""
+    rgba = np.zeros((*network_map.shape, 4), dtype=np.float32)
+    colors = food_network_colors(count)
+    for network_rank in range(1, count + 1):
+        rgba[valid_mask & (network_map == network_rank)] = colors[network_rank - 1]
     plt.imsave(path, rgba)
 
 
@@ -835,7 +857,7 @@ def build_food_deserts(config, month_name, resource):
     layer_profile = output_profile.copy()
     layer_profile.update(count=1)
     layer_paths = []
-    for layer_data, description in zip(layers, descriptions):
+    for layer_index, (layer_data, description) in enumerate(zip(layers, descriptions)):
         layer_path = layer_directory / f"{description}.tif"
         output = layer_data.astype(np.float32, copy=True)
         output[~study_mask] = -9999
@@ -1039,17 +1061,16 @@ def build_food_connectivity(config, month_name, resource):
     layer_directory.mkdir(exist_ok=True)
     layer_profile = output_profile.copy()
     layer_profile.update(count=1)
-    for layer_data, description in zip(layers, descriptions):
+    for layer_index, (layer_data, description) in enumerate(zip(layers, descriptions)):
         output = layer_data.astype(np.float32, copy=True)
         output[~study_mask] = -9999
         with rasterio.open(layer_directory / f"{description}.tif", "w", **layer_profile) as destination:
             destination.write(output, 1)
             destination.set_band_description(1, description)
         if description.startswith("food_networks_"):
-            png_values = np.where(layer_data > 0, layer_data, np.nan)
-            save_colored_layer_png(
-                layer_directory / f"{description}.png", png_values, study_mask,
-                cmap="turbo", categorical=True,
+            save_food_network_png(
+                layer_directory / f"{description}.png", layer_data, study_mask,
+                summaries[layer_index]["network_count"],
             )
         else:
             png_values = np.where(layer_data > 0, 1.0, np.nan)
@@ -1062,20 +1083,17 @@ def build_food_connectivity(config, month_name, resource):
     columns = len(gap_maps)
     fig, axes = plt.subplots(2, columns, figsize=(5.2 * columns, 11.5))
     fig.subplots_adjust(left=0.015, right=0.985, bottom=0.035, top=0.88, hspace=0.32, wspace=0.08)
-    rng = np.random.default_rng(531)
     for column, (network_map, summary) in enumerate(zip(gap_maps, summaries)):
         count = summary["network_count"]
-        colors = plt.cm.turbo(np.linspace(0.05, 0.95, max(count, 1)))
-        colors = colors[rng.permutation(max(count, 1))]
-        colors[0] = [1.0, 0.22, 0.05, 1.0]  # Largest food neighborhood.
-        colors = np.vstack(([0, 0, 0, 0], colors))
+        colors = np.vstack(([0, 0, 0, 0], food_network_colors(count)))
         display = np.ma.masked_where(network_map == 0, network_map)
         axes[0, column].imshow(
             np.where(study_mask, food, np.nan), extent=extent, cmap="Greys", origin="upper",
             alpha=0.22,
         )
         axes[0, column].imshow(
-            display, extent=extent, cmap=ListedColormap(colors), origin="upper",
+            display, extent=extent, cmap=ListedColormap(colors),
+            norm=BoundaryNorm(np.arange(-0.5, count + 1.5), len(colors)), origin="upper",
             interpolation="nearest",
         )
         axes[0, column].set_title(
