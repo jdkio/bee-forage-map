@@ -59,7 +59,48 @@ circular study area and records the exact service request. Unlike a WMS map
 image, this raster retains the numeric land-cover classes needed for analysis.
 
 Generated data and previews live under `data/` and `outputs/`; they are ignored
-by Git because they can be regenerated.
+by Git because they can be regenerated. Hand-made point annotations exported
+from the interactive map are not regenerable; keep them in `data/annotations/`.
+
+Outputs are grouped by study area (`dataset_id`, or `main` when unset):
+
+```text
+outputs/
+  regional/                      previews of the shared NLCD, CDL, and OSM inputs
+  <area>/
+    interactive_map.html
+    landscape/                   cover, confidence, sources, conflicts, info.json
+    resources/<scenario>/        resource_cube.tif, seasons/annual previews, info.json
+    food_deserts/<scenario>/<resource>_<month>/
+                                 preview.png, info.json, all_layers.tif, layers/
+    connectivity/<scenario>/<resource>_<month>/
+                                 preview.png, core_islands_preview.png, info.json,
+                                 all_layers.tif, layers/
+    report/                      site_report.md/.png/.json from site-report
+```
+
+## Home-centered analysis
+
+`config_home.json` (ignored by Git because it holds a home location) defines a
+two-mile area centered on the house. After the data-acquisition steps above,
+build it for every lawn scenario and summarize the centre with `site-report`:
+
+```bash
+python bees.py extract-osm-pbf --config config_home.json
+python bees.py build-truth --config config_home.json
+python bees.py interactive-map --config config_home.json
+python bees.py build-resources --config config_home.json --scenario base
+python bees.py build-food-deserts --config config_home.json --scenario base --month Jun --resource nectar
+python bees.py build-food-connectivity --config config_home.json --scenario base --month Jun --resource nectar
+python bees.py site-report --config config_home.json
+```
+
+Repeat the three `build-*` commands with `--scenario low` and `--scenario high`,
+and with other month/resource pairs (for example `--month Jul --resource
+pollen`). `site-report` uses whatever has been built. It writes
+`outputs/home/report/site_report.md` with land cover near the site,
+food-desert months at each bee range for each scenario, and the nearest
+concentrated food patches, plus a summary figure.
 
 ## Evidence fusion
 
@@ -67,12 +108,13 @@ by Git because they can be regenerated.
 source, confidence, and conflict rasters. NLCD is the complete backbone; CDL
 only refines crop identity; OSM supplies road and water geometry. The 10 m
 integration grid represents narrow OSM features but does not invent additional
-detail inside the native 30 m NLCD/CDL pixels. See `outputs/truth_info.json` for
-source and conflict bit definitions.
+detail inside the native 30 m NLCD/CDL pixels. See
+`outputs/<area>/landscape/info.json` for source and conflict bit definitions.
 
 `config_poc_east.json` defines a separate two-mile proof-of-concept area five
-miles east of central Fort Wayne. Its OSM and fusion files use the `poc_east_`
-prefix, so they cannot overwrite the eventual full-area products.
+miles east of central Fort Wayne. Its OSM files in `data/` use the `poc_east_`
+prefix and its outputs go to `outputs/poc_east/`, so they cannot overwrite the
+eventual full-area products.
 
 `interactive-map` creates a standalone Leaflet viewer. It uses the Indiana
 Geographic Information Office's current cached orthophotography as its default
@@ -118,7 +160,7 @@ better landscape really does show fewer deserts. They remain relative
 visualization levels, not colony-survival predictions. The combined GeoTIFF is an analytical stack whose bands use different units;
 generic image viewers may show it as blank. The command also writes each layer
 as a full-resolution colored PNG for ordinary viewing and as a single-band
-GeoTIFF for GIS use in a neighboring `_layers` directory.
+GeoTIFF for GIS use in a neighboring `layers` directory.
 
 `build-food-connectivity` treats flowering patches of at least
 `connectivity_patch_minimum_bloom_m2` as food islands and joins them when the empty gap between their edges is below a configurable

@@ -64,13 +64,30 @@ def osm_path(config, name):
     return DATA / f"{dataset_prefix(config)}osm_{name}.geojson"
 
 
+def area_dir(config, *parts):
+    """Return (and create) outputs/<dataset_id>/<parts...> for one study area."""
+    directory = OUTPUTS.joinpath(config.get("dataset_id", "").strip() or "main", *parts)
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def regional_dir():
+    """Previews of the shared regional source rasters, independent of study area."""
+    directory = OUTPUTS / "regional"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
 def truth_path(config, name):
-    return OUTPUTS / f"{dataset_prefix(config)}truth_{name}"
+    return area_dir(config, "landscape") / name
 
 
-def scenario_suffix(scenario):
-    """Base keeps the original file names; other lawn scenarios get a suffix."""
-    return "" if scenario == "base" else f"_{scenario}"
+def resource_dir(config, scenario):
+    return area_dir(config, "resources", scenario)
+
+
+def analysis_dir(config, kind, scenario, resource, month_name):
+    return area_dir(config, kind, scenario, f"{resource}_{month_name.lower()}")
 
 
 def scenario_mixtures(model, scenario):
@@ -112,7 +129,7 @@ def read_resource_band(config, resource, month_name, scenario):
         raise ValueError(f"Unknown month {month_name!r}; choose from {months}")
     if resource not in channels:
         raise ValueError(f"Unknown resource {resource!r}; choose from {channels}")
-    cube_path = truth_path(config, f"resource_cube{scenario_suffix(scenario)}.tif")
+    cube_path = resource_dir(config, scenario) / "resource_cube.tif"
     if not cube_path.exists():
         raise FileNotFoundError(f"Run build-resources --scenario {scenario} first")
     band = channels.index(resource) * len(months) + months.index(month_name) + 1
@@ -200,9 +217,9 @@ def study_area(config):
     )
 
 
-def save_study_area(area):
+def save_study_area(area, config):
     DATA.mkdir(exist_ok=True)
-    area.to_file(DATA / "study_area.geojson", driver="GeoJSON")
+    area.to_file(DATA / f"{dataset_prefix(config)}study_area.geojson", driver="GeoJSON")
 
 
 def overpass_query(query, url):
@@ -233,7 +250,7 @@ def overpass_query(query, url):
 
 def fetch_osm(config, force=False, selected_layer=None):
     area = study_area(config)
-    save_study_area(area)
+    save_study_area(area, config)
     west, south, east, north = area.total_bounds
     area_shape = area.geometry.iloc[0]
     tiles_per_side = config.get("osm_tiles_per_side", 4)
@@ -308,7 +325,7 @@ def extract_osm_pbf(config):
     if not pbf_path.exists():
         raise FileNotFoundError(f"Missing {pbf_path}")
     area = study_area(config)
-    save_study_area(area)
+    save_study_area(area, config)
     west, south, east, north = area.total_bounds
     bounds_shape = box(west, south, east, north)
     factory = osmium.geom.WKBFactory()
@@ -365,7 +382,7 @@ def extract_osm_pbf(config):
 def fetch_cdl(config):
     """Download a county CDL raster, then crop it locally to the study area."""
     area = study_area(config)
-    save_study_area(area)
+    save_study_area(area, config)
     DATA.mkdir(exist_ok=True)
     year = config["cdl_year"]
     fips = config.get("cdl_fips", "18003")
@@ -458,8 +475,7 @@ def make_cdl_preview(config):
     ax.legend(handles=handles, loc="lower left", fontsize=8, framealpha=0.9)
     ax.set_title(f"Fort Wayne study area — USDA Cropland Data Layer {year}")
     ax.set_axis_off()
-    OUTPUTS.mkdir(exist_ok=True)
-    output = OUTPUTS / f"cdl_{year}_preview.png"
+    output = regional_dir() / f"cdl_{year}_preview.png"
     fig.savefig(output, dpi=180, bbox_inches="tight")
     print(f"Saved {output}")
 
@@ -610,7 +626,6 @@ def build_truth(config):
     confidence[water] = 3
     sources[water] |= 8
 
-    OUTPUTS.mkdir(exist_ok=True)
     write_raster(truth_path(config, "cover.tif"), truth.astype(np.uint16), transform, "EPSG:5070", 0)
     write_raster(truth_path(config, "confidence.tif"), confidence, transform, "EPSG:5070", 0)
     write_raster(truth_path(config, "sources.tif"), sources, transform, "EPSG:5070", 0)
@@ -629,7 +644,7 @@ def build_truth(config):
     }
     metadata["dataset_id"] = config.get("dataset_id", "main")
     (truth_path(config, "info.json")).write_text(json.dumps(metadata, indent=2) + "\n")
-    print(f"Saved fused rasters and metadata under {OUTPUTS}")
+    print(f"Saved fused rasters and metadata under {truth_path(config, '').parent}")
 
 
 def make_truth_preview(config):
@@ -690,7 +705,7 @@ def make_truth_preview(config):
     for ax in axes:
         ax.set_axis_off()
     fig.suptitle("Fort Wayne pollinator landscape — evidence fusion v0")
-    output = truth_path(config, "and_conflicts_preview.png")
+    output = truth_path(config, "cover_and_conflicts_preview.png")
     fig.savefig(output, dpi=180, bbox_inches="tight")
     print(f"Saved {output}")
 
@@ -704,7 +719,7 @@ def build_resource_preview(config, scenario="base"):
     model = load_config(model_path)
     months = model["months"]
     channels = ["nectar", "pollen", "night_nectar"]
-    suffix = scenario_suffix(scenario)
+    out_dir = resource_dir(config, scenario)
     for name, archetype in model["archetypes"].items():
         for resource in ["nectar", "pollen"]:
             if len(archetype[resource]) != len(months):
@@ -739,8 +754,7 @@ def build_resource_preview(config, scenario="base"):
         for channel_index, channel in enumerate(channels):
             cube[channel_index][:, mask_values] = curves[channel][:, None]
 
-    OUTPUTS.mkdir(exist_ok=True)
-    cube_path = truth_path(config, f"resource_cube{suffix}.tif")
+    cube_path = out_dir / "resource_cube.tif"
     cube_profile = profile.copy()
     cube_profile.update(
         count=len(channels) * len(months), dtype="float32", nodata=0,
@@ -777,7 +791,7 @@ def build_resource_preview(config, scenario="base"):
         f"Provisional seasonal floral-resource capacity — {scenario} lawn scenario\n"
         "Relative per-m² scores from editable archetype assumptions; not field measurements"
     )
-    seasonal_path = truth_path(config, f"resource_seasons_preview{suffix}.png")
+    seasonal_path = out_dir / "seasons_preview.png"
     fig.savefig(seasonal_path, dpi=160, bbox_inches="tight")
     plt.close(fig)
 
@@ -801,7 +815,7 @@ def build_resource_preview(config, scenario="base"):
     axes[1].set_ylabel("Night capacity")
     axes[1].grid(alpha=0.25)
     axes[1].legend()
-    curve_path = truth_path(config, f"resource_annual_curve{suffix}.png")
+    curve_path = out_dir / "annual_curve.png"
     fig.savefig(curve_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
 
@@ -826,7 +840,7 @@ def build_resource_preview(config, scenario="base"):
             if code != 0 and int(code) not in curve_by_code
         ),
     }
-    summary_path = truth_path(config, f"resource_info{suffix}.json")
+    summary_path = out_dir / "info.json"
     summary_path.write_text(json.dumps(summary, indent=2) + "\n")
     print(f"Saved {cube_path}")
     print(f"Saved {seasonal_path}")
@@ -840,7 +854,7 @@ def build_food_deserts(config, month_name, resource, scenario="base"):
         config, resource, month_name, scenario
     )
     settings = model["food_desert_model"]
-    stem = f"food_deserts_{resource}_{month_name.lower()}{scenario_suffix(scenario)}"
+    out_dir = analysis_dir(config, "food_deserts", scenario, resource, month_name)
 
     cell_m = float(np.sqrt(abs(transform.a * transform.e)))
     cell_area = cell_m * cell_m
@@ -897,7 +911,7 @@ def build_food_deserts(config, month_name, resource, scenario="base"):
         + [f"desert_below_{desert_maximum:g}_{name}" for name in access_labels]
         + distance_labels
     )
-    output_path = truth_path(config, f"{stem}.tif")
+    output_path = out_dir / "all_layers.tif"
     output_profile = profile.copy()
     output_profile.update(count=len(layers), dtype="float32", nodata=-9999, compress="deflate")
     with rasterio.open(output_path, "w", **output_profile) as destination:
@@ -910,7 +924,7 @@ def build_food_deserts(config, month_name, resource, scenario="base"):
     # The multiband stack is convenient in GIS software but generic image
     # viewers usually cannot sensibly display layers with such different units.
     # Keep single-band GIS layers and also write ordinary full-resolution PNGs.
-    layer_directory = OUTPUTS / f"{dataset_prefix(config)}{stem}_layers"
+    layer_directory = out_dir / "layers"
     layer_directory.mkdir(exist_ok=True)
     layer_profile = output_profile.copy()
     layer_profile.update(count=1)
@@ -982,7 +996,7 @@ def build_food_deserts(config, month_name, resource, scenario="base"):
         f"{resource.capitalize()} food deserts — {month_name}, {scenario} lawn scenario\n"
         "Fixed thresholds comparable across months and scenarios; not starvation predictions"
     )
-    preview_path = truth_path(config, f"{stem}_preview.png")
+    preview_path = out_dir / "preview.png"
     fig.savefig(preview_path, dpi=170, bbox_inches="tight")
     plt.close(fig)
 
@@ -1007,7 +1021,7 @@ def build_food_deserts(config, month_name, resource, scenario="base"):
             for description in descriptions
         ],
     }
-    info_path = truth_path(config, f"{stem}_info.json")
+    info_path = out_dir / "info.json"
     info_path.write_text(json.dumps(info, indent=2) + "\n")
     print(f"Saved {output_path}")
     print(f"Saved {len(layer_paths)} individual GeoTIFF and PNG layers under {layer_directory}")
@@ -1021,7 +1035,7 @@ def build_food_connectivity(config, month_name, resource, scenario="base"):
         config, resource, month_name, scenario
     )
     settings = model["food_desert_model"]
-    stem = f"food_connectivity_{resource}_{month_name.lower()}{scenario_suffix(scenario)}"
+    out_dir = analysis_dir(config, "connectivity", scenario, resource, month_name)
 
     cell_m = float(np.sqrt(abs(transform.a * transform.e)))
     flowering_cutoff = settings["flowering_cell_minimum"]
@@ -1178,7 +1192,7 @@ def build_food_connectivity(config, month_name, resource, scenario="base"):
     descriptions = [
         f"food_networks_gap_{gap_m:g}m" for gap_m in settings["connectivity_gaps_m"]
     ] + [f"bridge_opportunities_{bridge_base_gap:g}m_base_{bridge_radius_m:g}m_search"]
-    output_path = truth_path(config, f"{stem}.tif")
+    output_path = out_dir / "all_layers.tif"
     output_profile = profile.copy()
     output_profile.update(count=len(layers), dtype="float32", nodata=-9999, compress="deflate")
     with rasterio.open(output_path, "w", **output_profile) as destination:
@@ -1188,7 +1202,7 @@ def build_food_connectivity(config, month_name, resource, scenario="base"):
             destination.write(output, index)
             destination.set_band_description(index, description)
 
-    layer_directory = OUTPUTS / f"{dataset_prefix(config)}{stem}_layers"
+    layer_directory = out_dir / "layers"
     layer_directory.mkdir(exist_ok=True)
     layer_profile = output_profile.copy()
     layer_profile.update(count=1)
@@ -1262,7 +1276,7 @@ def build_food_connectivity(config, month_name, resource, scenario="base"):
         f"Food-neighborhood connectivity — {resource}, {month_name}, {scenario} lawn scenario\n"
         f"Patches ≥ {patch_minimum_m2:g} m² full-bloom equivalent; gap tolerance is exploratory"
     )
-    preview_path = truth_path(config, f"{stem}_preview.png")
+    preview_path = out_dir / "preview.png"
     fig.savefig(preview_path, dpi=170, bbox_inches="tight")
     plt.close(fig)
 
@@ -1277,10 +1291,7 @@ def build_food_connectivity(config, month_name, resource, scenario="base"):
         f"{core_erosion_m:g} m erosion; grey is narrow food corridor, related colors share a network"
     )
     ax.set_axis_off()
-    core_preview_path = truth_path(
-        config,
-        f"food_core_islands_{resource}_{month_name.lower()}{scenario_suffix(scenario)}_preview.png",
-    )
+    core_preview_path = out_dir / "core_islands_preview.png"
     fig.savefig(core_preview_path, dpi=190, bbox_inches="tight")
     plt.close(fig)
 
@@ -1313,13 +1324,247 @@ def build_food_connectivity(config, month_name, resource, scenario="base"):
             for description in descriptions
         ],
     }
-    info_path = truth_path(config, f"{stem}_info.json")
+    info_path = out_dir / "info.json"
     info_path.write_text(json.dumps(info, indent=2) + "\n")
     print(f"Saved {output_path}")
     print(f"Saved {len(layers)} individual GeoTIFF and PNG layers under {layer_directory}")
     print(f"Saved {preview_path}")
     print(f"Saved {core_preview_path}")
     print(f"Saved {info_path}")
+
+
+def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun",
+                      map_resource="nectar", map_gap_m=100):
+    """Summarize food and barriers around the study-area centre for each scenario.
+
+    Uses already-built resource cubes, food-desert layers and connectivity layers.
+    Writes outputs/<area>/report/site_report.{png,md,json}.
+    """
+    model = load_config(ROOT / "resource_model.json")
+    settings = model["food_desert_model"]
+    months = model["months"]
+    ranges = settings["gaussian_ranges_m"]
+    desert_line = settings["desert_access_maximum"]
+    with rasterio.open(truth_path(config, "cover.tif")) as source:
+        cover = source.read(1)
+        transform = source.transform
+    study_mask = cover != 0
+    cell_m = float(np.sqrt(abs(transform.a * transform.e)))
+    lon, lat = config["center"]["longitude"], config["center"]["latitude"]
+    x, y = Transformer.from_crs(4326, 5070, always_xy=True).transform(lon, lat)
+    row, col = rasterio.transform.rowcol(transform, x, y)
+    edge_m = float(distance_transform_edt(study_mask)[row, col] * cell_m)
+    yy, xx = np.indices(cover.shape)
+    centre_distance = np.hypot(yy - row, xx - col) * cell_m
+
+    composition = {}
+    for range_m in ranges:
+        inside = study_mask & (centre_distance <= range_m)
+        codes, counts = np.unique(cover[inside], return_counts=True)
+        shares = {}
+        for code, count in zip(codes, counts):
+            name = TRUTH_CLASSES.get(int(code), (str(code),))[0]
+            if int(code) in (300, 301, 302):
+                name = "Roads"
+            shares[name] = shares.get(name, 0) + count / inside.sum()
+        composition[f"{range_m:g}m"] = dict(sorted(shares.items(), key=lambda item: -item[1]))
+
+    available = [s for s in scenarios if (resource_dir(config, s) / "resource_cube.tif").exists()]
+    if not available:
+        raise FileNotFoundError("Run build-resources for at least one scenario first")
+    mask_float = study_mask.astype(np.float32)
+    curves = {}
+    analyses = {}
+    for scenario in available:
+        with rasterio.open(resource_dir(config, scenario) / "resource_cube.tif") as source:
+            cube = source.read()
+        curves[scenario] = {}
+        for range_m in ranges:
+            sigma = range_m / cell_m
+            weight = gaussian_filter(mask_float, sigma=sigma, mode="constant")[row, col]
+            for channel_index, channel in enumerate(["nectar", "pollen"]):
+                curves[scenario][(range_m, channel)] = [
+                    float(gaussian_filter(cube[channel_index * 12 + m] * mask_float,
+                                          sigma=sigma, mode="constant")[row, col] / weight)
+                    for m in range(12)
+                ]
+        analyses[scenario] = {}
+        for kind_dir in sorted(area_dir(config, "food_deserts", scenario).glob("*_*")):
+            resource, month = kind_dir.name.rsplit("_", 1)
+            distances = {}
+            for minimum in settings["patch_minimum_bloom_m2"]:
+                path = kind_dir / "layers" / f"distance_to_patch_{minimum:g}m2_bloom.tif"
+                if path.exists():
+                    with rasterio.open(path) as source:
+                        distances[minimum] = float(source.read(1)[row, col])
+            networks = {}
+            connectivity = analysis_dir(config, "connectivity", scenario, resource, month)
+            for gap_m in settings["connectivity_gaps_m"]:
+                path = connectivity / "layers" / f"food_networks_gap_{gap_m:g}m.tif"
+                if not path.exists():
+                    continue
+                with rasterio.open(path) as source:
+                    net = source.read(1)
+                food = net > 0
+                if not food.any():
+                    continue
+                gap_distance, (near_r, near_c) = distance_transform_edt(~food, return_indices=True)
+                nearest = net[near_r[row, col], near_c[row, col]]
+                networks[gap_m] = {
+                    "nearest_patch_m": float(gap_distance[row, col] * cell_m),
+                    "share_of_patch_area": float((net == nearest).sum() / food.sum()),
+                    "network_count": int(len(np.unique(net[food]))),
+                }
+            analyses[scenario][f"{resource} {month.capitalize()}"] = {
+                "distance_to_patch_m": distances, "networks": networks,
+            }
+
+    def desert_months(scenario, range_m):
+        result = []
+        for m in range(3, 10):  # Apr-Oct: the active season
+            low = min(curves[scenario][(range_m, "nectar")][m],
+                      curves[scenario][(range_m, "pollen")][m])
+            if low < desert_line:
+                result.append(months[m])
+        return result
+
+    major_roads = []
+    roads_path = osm_path(config, "roads")
+    if roads_path.exists():
+        roads = gpd.read_file(roads_path).to_crs("EPSG:5070")
+        highway = roads["tags"].apply(
+            lambda tags: parse_tags(tags).get("highway") if tags is not None else None
+        ) if "tags" in roads.columns else roads.get("highway")
+        widths = {"motorway": 1.6, "trunk": 1.6, "primary": 1.2, "secondary": 0.9}
+        for geometry, kind in zip(roads.geometry, highway):
+            if kind not in widths or geometry is None:
+                continue
+            for line in getattr(geometry, "geoms", [geometry]):
+                xs, ys = np.asarray(line.coords).T[:2]
+                major_roads.append((((xs - transform.c) / transform.a,
+                                     (ys - transform.f) / transform.e), widths[kind]))
+
+    report_dir = area_dir(config, "report")
+    colors = {"low": "#c0392b", "base": "#7f8c8d", "high": "#27ae60"}
+    map_scenarios = [s for s in ("base", "high") if s in available] or available[:1]
+    fig = plt.figure(figsize=(7.5 + 6.2 * len(map_scenarios), 7.6))
+    grid = fig.add_gridspec(1, 1 + len(map_scenarios), width_ratios=[1.25] + [1] * len(map_scenarios))
+    ax = fig.add_subplot(grid[0])
+    small = ranges[0]
+    for scenario in available:
+        ax.plot(months, curves[scenario][(small, "nectar")], color=colors.get(scenario), lw=2.4,
+                label=f"{scenario}: nectar")
+        ax.plot(months, curves[scenario][(small, "pollen")], color=colors.get(scenario), lw=1.6,
+                ls="--", label=f"{scenario}: pollen")
+    ax.axhspan(0, desert_line, color="k", alpha=0.06)
+    ax.axhline(desert_line, color="k", lw=1)
+    ax.text(0.1, desert_line * 1.06, f"food-desert line ({desert_line:g})", fontsize=9)
+    ax.set_ylabel("accessible food (relative units per m²)")
+    ax.set_title(f"Food within small-bee range ({small:g} m) of home\nby lawn/garden scenario")
+    ax.legend(fontsize=8, ncol=len(available), loc="upper right")
+    ax.grid(alpha=0.3)
+    ax.set_ylim(bottom=0)
+    theta = np.linspace(0, 2 * np.pi, 240)
+    for index, scenario in enumerate(map_scenarios, 1):
+        ax = fig.add_subplot(grid[index])
+        desert_dir = analysis_dir(config, "food_deserts", scenario, map_resource, map_month)
+        with rasterio.open(desert_dir / "layers" / f"accessible_food_gaussian_{small:g}m.tif") as source:
+            access = source.read(1)
+        net_path = (analysis_dir(config, "connectivity", scenario, map_resource, map_month)
+                    / "layers" / f"food_networks_gap_{map_gap_m:g}m.tif")
+        with rasterio.open(net_path) as source:
+            net = source.read(1)
+        image = np.ones((*cover.shape, 4))
+        level = np.clip(access / (3 * desert_line), 0, 1)
+        image[study_mask, :3] = (1 - 0.55 * level[study_mask])[:, None] * np.array([1, 1, 1])
+        desert = study_mask & (access < desert_line)
+        image[desert] = to_rgba("#e9a3a3")
+        palette = plt.get_cmap("tab20")
+        for network_id in np.unique(net[net > 0]):
+            image[net == network_id] = palette((int(network_id) - 1) % 20)
+        ax.imshow(image, interpolation="nearest")
+        for (xs, ys), width in major_roads:
+            ax.plot(xs, ys, color="#222222", lw=width, alpha=0.75)
+        for range_m, style in zip(ranges, ["-", "--", ":"]):
+            ax.plot(col + range_m / cell_m * np.cos(theta), row + range_m / cell_m * np.sin(theta),
+                    color="k", ls=style, lw=1.2)
+        ax.plot(col, row, marker="*", ms=17, mfc="gold", mec="k")
+        ax.set_xlim(0, cover.shape[1])
+        ax.set_ylim(cover.shape[0], 0)
+        ax.set_axis_off()
+        ax.set_title(
+            f"{scenario.capitalize()} scenario, {map_month} {map_resource}\n"
+            f"pink = food desert at {small:g} m range\n"
+            f"colours = food-patch networks (≤{map_gap_m:g} m gaps)"
+        )
+    fig.text(
+        0.5, 0.015,
+        "Grey = diffuse food within reach (darker = more). Black lines = major roads. Rings = "
+        + " / ".join(f"{r:g} m" for r in ranges)
+        + " bee ranges. Provisional model: patterns and scenario differences matter more than values.",
+        ha="center", fontsize=9,
+    )
+    fig.tight_layout(rect=(0, 0.04, 1, 1))
+    figure_path = report_dir / "site_report.png"
+    fig.savefig(figure_path, dpi=120)
+    plt.close(fig)
+
+    lines = [
+        f"# Pollinator food report: {config.get('name', 'study area')}",
+        "",
+        "Provisional model output. Values are relative floral capacity, not measurements;",
+        "compare scenarios and months rather than reading absolute numbers.",
+        "",
+        f"- Study area: {config['radius_miles']:g}-mile radius; site is {edge_m:,.0f} m from its edge.",
+        f"- Food desert: accessible food below {desert_line:g} within the bee range.",
+        f"- Food patch: cells ≥ {settings['flowering_cell_minimum']:g}/m²; "
+        f"network patches ≥ {settings['connectivity_patch_minimum_bloom_m2']:g} m² full-bloom equivalent.",
+        "",
+        "![Site report](site_report.png)",
+        "",
+        "## Land cover near the site",
+        "",
+        "| Within | Main cover |",
+        "|---|---|",
+    ]
+    for key, shares in composition.items():
+        top = ", ".join(f"{name} {share:.0%}" for name, share in shares.items() if share >= 0.03)
+        lines.append(f"| {key} | {top} |")
+    lines += ["", "## Food-desert months (Apr–Oct)", "",
+              "| Scenario | " + " | ".join(f"{r:g} m range" for r in ranges) + " |",
+              "|---|" + "---|" * len(ranges)]
+    for scenario in available:
+        cells = [", ".join(desert_months(scenario, r)) or "none" for r in ranges]
+        lines.append(f"| {scenario} | " + " | ".join(cells) + " |")
+    lines += ["", "## Nearest concentrated food patches", "",
+              "| Scenario | Analysis | Nearest patch | Its network share of patch area (by gap) |",
+              "|---|---|---|---|"]
+    for scenario in available:
+        for name, result in analyses[scenario].items():
+            nets = result["networks"]
+            if not nets:
+                continue
+            nearest = min(n["nearest_patch_m"] for n in nets.values())
+            shares = ", ".join(f"{gap:g} m: {n['share_of_patch_area']:.0%}" for gap, n in nets.items())
+            lines.append(f"| {scenario} | {name} | {nearest:,.0f} m | {shares} |")
+    report_path = report_dir / "site_report.md"
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    info = {
+        "site_cell_row_col": [int(row), int(col)],
+        "distance_to_study_edge_m": edge_m,
+        "composition": composition,
+        "curves": {s: {f"{r:g}m_{c}": v for (r, c), v in d.items()} for s, d in curves.items()},
+        "desert_months": {s: {f"{r:g}m": desert_months(s, r) for r in ranges} for s in available},
+        "patch_analyses": {
+            s: {name: {"distance_to_patch_m": {f"{k:g}": v for k, v in a["distance_to_patch_m"].items()},
+                       "networks": {f"{k:g}": v for k, v in a["networks"].items()}}
+                for name, a in analyses[s].items()}
+            for s in available
+        },
+    }
+    (report_dir / "site_report.json").write_text(json.dumps(info, indent=2) + "\n")
+    print(f"Saved {figure_path}")
+    print(f"Saved {report_path}")
 
 
 def raster_overlay(path, colors, alpha):
@@ -1519,8 +1764,7 @@ def make_interactive_map(config):
     }});
     """
     viewer.get_root().script.add_child(folium.Element(annotation_js))
-    OUTPUTS.mkdir(exist_ok=True)
-    output = OUTPUTS / f"{dataset_prefix(config)}interactive_map.html"
+    output = area_dir(config) / "interactive_map.html"
     viewer.save(output)
     print(f"Saved {output}")
 
@@ -1528,7 +1772,7 @@ def make_interactive_map(config):
 def fetch_nlcd(config):
     """Download actual Annual NLCD class values through the USGS WCS service."""
     area = study_area(config)
-    save_study_area(area)
+    save_study_area(area, config)
     projected = area.to_crs("EPSG:5070")
     west, south, east, north = projected.total_bounds
     year = config["nlcd_year"]
@@ -1650,8 +1894,7 @@ def make_nlcd_preview(config):
     ax.legend(handles=handles, loc="lower left", fontsize=8, framealpha=0.9)
     ax.set_title(f"Fort Wayne study area — USGS Annual NLCD {year}")
     ax.set_axis_off()
-    OUTPUTS.mkdir(exist_ok=True)
-    output = OUTPUTS / f"nlcd_{year}_preview.png"
+    output = regional_dir() / f"nlcd_{year}_preview.png"
     fig.savefig(output, dpi=180, bbox_inches="tight")
     print(f"Saved {output}")
 
@@ -1686,8 +1929,7 @@ def make_preview(config):
         print(f"Basemap unavailable; continuing without it: {exc}")
     ax.set_title(f"{config['name']} — raw OpenStreetMap evidence")
     ax.set_axis_off()
-    OUTPUTS.mkdir(exist_ok=True)
-    path = OUTPUTS / "osm_preview.png"
+    path = regional_dir() / "osm_preview.png"
     fig.savefig(path, dpi=180, bbox_inches="tight")
     print(f"Saved {path}")
 
@@ -1702,6 +1944,7 @@ def main():
             "build-resources",
             "build-food-deserts",
             "build-food-connectivity",
+            "site-report",
         ],
     )
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
@@ -1725,7 +1968,7 @@ def main():
     if args.osm_tiles is not None:
         config["osm_tiles_per_side"] = args.osm_tiles
     if args.command == "area":
-        save_study_area(study_area(config))
+        save_study_area(study_area(config), config)
     elif args.command == "fetch-osm":
         fetch_osm(config, force=args.force, selected_layer=args.osm_layer)
     elif args.command == "extract-osm-pbf":
@@ -1752,6 +1995,8 @@ def main():
         build_food_deserts(config, args.month, args.resource, args.scenario)
     elif args.command == "build-food-connectivity":
         build_food_connectivity(config, args.month, args.resource, args.scenario)
+    elif args.command == "site-report":
+        build_site_report(config)
 
 
 if __name__ == "__main__":

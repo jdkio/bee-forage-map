@@ -51,7 +51,7 @@ Current implementation:
 
 - Assumptions: `resource_model.json`.
 - Command: `python bees.py build-resources --config config_poc_east.json`.
-- Output: `outputs/poc_east_truth_resource_cube.tif`.
+- Output: `outputs/<area>/resources/<scenario>/resource_cube.tif`.
 - Cube: 36 float32 bands on the 10 m EPSG:5070 integration grid.
 - Bands 1–12: daytime nectar Jan–Dec.
 - Bands 13–24: daytime pollen Jan–Dec.
