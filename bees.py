@@ -18,7 +18,8 @@ import osmium
 import pandas as pd
 import rasterio
 import requests
-from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, gaussian_filter, label
+from scipy.ndimage import binary_dilation, binary_erosion, distance_transform_edt, label
+from scipy.signal import fftconvolve
 from matplotlib.colors import BoundaryNorm, ListedColormap, to_rgba
 from folium.plugins import MousePosition
 from pyproj import Transformer
@@ -116,6 +117,10 @@ def scenario_mixtures(model, scenario):
         for archetype_name, share in lawn_mix.items():
             if lawn:
                 mixture[archetype_name] = mixture.get(archetype_name, 0.0) + lawn * share
+        commercial = mixture.pop("lawn_commercial", 0.0)
+        if commercial:
+            for archetype_name, share in model["commercial_lawn"]["lawn_mix"].items():
+                mixture[archetype_name] = mixture.get(archetype_name, 0.0) + commercial * share
         expanded[code] = mixture
     return expanded
 
@@ -593,6 +598,11 @@ def build_truth(config):
     confidence[nlcd_crop_cdl_nonag] = 1
     sources[nlcd_crop_cdl_nonag] |= 2
 
+    # Cover before OSM roads are painted on. Buffered roads rasterized with
+    # all_touched become 20-30 m bands on the 10 m grid, so the resource model
+    # uses this layer plus measured impervious fraction instead of road codes.
+    base_cover = truth.copy()
+
     roads = gpd.read_file(osm_path(config, "roads")).to_crs("EPSG:5070")
     roads = roads[roads.geometry.geom_type.isin(["LineString", "MultiLineString"])]
     road_shapes = {300: [], 301: [], 302: []}
@@ -623,10 +633,39 @@ def build_truth(config):
     ).astype(bool) & inside
     conflicts[water & ~np.isin(truth, [11, 90, 95])] |= 4
     truth[water] = 11
+    base_cover[water] = 11
     confidence[water] = 3
     sources[water] |= 8
 
+    fraction_notes = {}
+    for kind, spec in FRACTION_LAYERS.items():
+        year = config.get(spec["year_key"], spec["default_year"])
+        path = fraction_layer_path(kind, year)
+        if not path.exists():
+            print(f"  {kind} layer missing ({path.name}); run fetch-{kind} for measured fractions")
+            continue
+        percent = np.full(shape, 255, dtype=np.uint8)
+        with rasterio.open(path) as source:
+            reproject(
+                source=source.read(1), destination=percent,
+                src_transform=source.transform, src_crs=source.crs, src_nodata=255,
+                dst_transform=transform, dst_crs="EPSG:5070", dst_nodata=255,
+                resampling=Resampling.nearest,
+            )
+        fraction = np.where(percent <= 100, percent / 100.0, np.nan).astype(np.float32)
+        fraction[~inside] = np.nan
+        missing = inside & np.isnan(fraction)
+        write_raster(truth_path(config, f"{kind}_fraction.tif"), fraction, transform, "EPSG:5070", np.nan)
+        fraction_notes[kind] = {
+            "source": spec["source"], "year": year,
+            "missing_cells_inside": int(missing.sum()),
+        }
+
+
     write_raster(truth_path(config, "cover.tif"), truth.astype(np.uint16), transform, "EPSG:5070", 0)
+    write_raster(
+        truth_path(config, "base_cover.tif"), base_cover.astype(np.uint16), transform, "EPSG:5070", 0
+    )
     write_raster(truth_path(config, "confidence.tif"), confidence, transform, "EPSG:5070", 0)
     write_raster(truth_path(config, "sources.tif"), sources, transform, "EPSG:5070", 0)
     write_raster(truth_path(config, "conflicts.tif"), conflicts, transform, "EPSG:5070", 0)
@@ -643,6 +682,8 @@ def build_truth(config):
         "road_note": "OSM locations are strong; road widths are estimates by highway class.",
     }
     metadata["dataset_id"] = config.get("dataset_id", "main")
+    metadata["base_cover_note"] = "base_cover.tif is cover.tif without OSM road codes (water still applied)."
+    metadata["fraction_layers"] = fraction_notes
     (truth_path(config, "info.json")).write_text(json.dumps(metadata, indent=2) + "\n")
     print(f"Saved fused rasters and metadata under {truth_path(config, '').parent}")
 
@@ -710,6 +751,98 @@ def make_truth_preview(config):
     print(f"Saved {output}")
 
 
+def archetype_curves(model, mixture, channels, month_count):
+    """Weighted nectar/pollen/night-nectar curves for an archetype mixture."""
+    curves = {channel: np.zeros(month_count, dtype=np.float32) for channel in channels}
+    for archetype_name, fraction in mixture.items():
+        archetype = model["archetypes"][archetype_name]
+        nectar = np.asarray(archetype["nectar"], dtype=np.float32)
+        pollen = np.asarray(archetype["pollen"], dtype=np.float32)
+        curves["nectar"] += fraction * nectar
+        curves["pollen"] += fraction * pollen
+        curves["night_nectar"] += fraction * nectar * archetype["night_fraction"]
+    return curves
+
+
+def measured_fraction_cube(model, mixtures, settings, cover, base_cover_path, imp_path,
+                           canopy_path, channels, month_count):
+    """Build the resource cube from per-pixel impervious and tree-canopy fractions.
+
+    Developed cells: ground food = (1 - impervious) x (1 - shading x canopy) x the
+    class's lawn/garden mix, plus canopy x the flowering-tree curve. Other
+    classes keep their archetype mixture, scaled by (1 - impervious). Cells
+    without measured fractions fall back to the fixed class mixture.
+    """
+    with rasterio.open(base_cover_path) as source:
+        base = source.read(1)
+    with rasterio.open(imp_path) as source:
+        imp = source.read(1)
+    with rasterio.open(canopy_path) as source:
+        canopy = source.read(1)
+    inside = cover != 0
+    measured = inside & np.isfinite(imp) & np.isfinite(canopy)
+    imp = np.clip(np.nan_to_num(imp), 0, 1)
+    canopy = np.clip(np.nan_to_num(canopy), 0, 1)
+    developed = {str(code) for code in settings["developed_codes"]}
+    ground_names = set(settings["ground_archetypes"])
+    shading = settings["canopy_shading_of_ground"]
+    tree = archetype_curves(model, {settings["tree_archetype"]: 1.0}, channels, month_count)
+    cube = np.zeros((len(channels), month_count, *cover.shape), dtype=np.float32)
+    for code_text, mixture in mixtures.items():
+        cells = measured & (base == int(code_text))
+        if not cells.any():
+            continue
+        cell_imp = imp[cells]
+        cell_canopy = canopy[cells]
+        if code_text in developed:
+            ground_mix = {name: share for name, share in mixture.items() if name in ground_names}
+            total = sum(ground_mix.values())
+            ground_mix = {name: share / total for name, share in ground_mix.items()} if total else {}
+            ground = archetype_curves(model, ground_mix, channels, month_count)
+            ground_share = (1 - cell_imp) * (1 - shading * cell_canopy)
+            for index, channel in enumerate(channels):
+                cube[index][:, cells] = (
+                    ground[channel][:, None] * ground_share[None, :]
+                    + tree[channel][:, None] * cell_canopy[None, :]
+                )
+        else:
+            curves = archetype_curves(model, mixture, channels, month_count)
+            for index, channel in enumerate(channels):
+                cube[index][:, cells] = curves[channel][:, None] * (1 - cell_imp)[None, :]
+    # Fallback for cells without measured fractions: fixed mixture of the visible code.
+    for code_text, mixture in mixtures.items():
+        cells = inside & ~measured & (cover == int(code_text))
+        if cells.any():
+            curves = archetype_curves(model, mixture, channels, month_count)
+            for index, channel in enumerate(channels):
+                cube[index][:, cells] = curves[channel][:, None]
+    return cube
+
+
+def foraging_groups(settings):
+    """Bee groups with typical foraging distances, from resource_model.json."""
+    return [(group["name"], float(group["typical_distance_m"])) for group in settings["foraging_groups"]]
+
+
+def foraging_access(food, study_mask, distance_m, cell_m):
+    """Distance-weighted mean food available to a forager starting at each cell.
+
+    Uses the exponential decay of Lonsdorf et al. (2009) / InVEST Pollination:
+    weight = exp(-d / typical distance), truncated at 4 typical distances and
+    normalized by the in-study weight so edges are not treated as empty.
+    """
+    scale = distance_m / cell_m
+    radius = int(np.ceil(min(4 * scale, max(food.shape))))
+    yy, xx = np.mgrid[-radius:radius + 1, -radius:radius + 1]
+    distance = np.hypot(yy, xx)
+    kernel = np.where(distance <= radius, np.exp(-distance / scale), 0).astype(np.float64)
+    mask_float = study_mask.astype(np.float64)
+    weighted = fftconvolve(np.where(study_mask, food, 0).astype(np.float64), kernel, mode="same")
+    weight = fftconvolve(mask_float, kernel, mode="same")
+    access = np.divide(weighted, weight, out=np.zeros_like(weighted), where=weight > 1e-6)
+    return np.clip(access, 0, None).astype(np.float32)
+
+
 def build_resource_preview(config, scenario="base"):
     """Apply provisional archetype curves and plot seasonal resource capacity."""
     cover_path = truth_path(config, "cover.tif")
@@ -753,6 +886,19 @@ def build_resource_preview(config, scenario="base"):
         mask_values = cover == code
         for channel_index, channel in enumerate(channels):
             cube[channel_index][:, mask_values] = curves[channel][:, None]
+
+    method = "fixed class mixtures"
+    fraction_settings = model.get("measured_fraction_model", {})
+    base_cover_path = truth_path(config, "base_cover.tif")
+    imp_path = truth_path(config, "impervious_fraction.tif")
+    canopy_path = truth_path(config, "canopy_fraction.tif")
+    if (fraction_settings.get("enabled") and base_cover_path.exists()
+            and imp_path.exists() and canopy_path.exists()):
+        method = "measured impervious and tree-canopy fractions"
+        cube = measured_fraction_cube(
+            model, mixtures, fraction_settings, cover, base_cover_path, imp_path,
+            canopy_path, channels, len(months),
+        )
 
     cube_path = out_dir / "resource_cube.tif"
     cube_profile = profile.copy()
@@ -823,6 +969,7 @@ def build_resource_preview(config, scenario="base"):
         "status": model["status"],
         "model": model_path.name,
         "lawn_scenario": scenario,
+        "method": method,
         "lawn_scenario_settings": model["lawn_scenarios"][scenario],
         "expanded_truth_code_mixtures": mixtures,
         "dataset_id": config.get("dataset_id", "main"),
@@ -864,21 +1011,15 @@ def build_food_deserts(config, month_name, resource, scenario="base"):
     access_maps = []
     desert_masks = []
     access_labels = []
-    mask_float = study_mask.astype(np.float32)
     desert_maximum = settings["desert_access_maximum"]
     desert_shares = {}
-    for range_m in settings["gaussian_ranges_m"]:
-        sigma = range_m / cell_m
-        weighted_food = gaussian_filter(food * mask_float, sigma=sigma, mode="constant")
-        included_weight = gaussian_filter(mask_float, sigma=sigma, mode="constant")
-        access = np.divide(
-            weighted_food, included_weight,
-            out=np.zeros_like(weighted_food), where=included_weight > 1e-8,
-        )
+    groups = foraging_groups(settings)
+    for group_name, range_m in groups:
+        access = foraging_access(food, study_mask, range_m, cell_m)
         desert = study_mask & (access < desert_maximum)
         access_maps.append(access.astype(np.float32))
         desert_masks.append(desert.astype(np.float32))
-        access_labels.append(f"accessible_food_gaussian_{range_m:g}m")
+        access_labels.append(f"accessible_food_{range_m:g}m")
         desert_shares[f"{range_m:g}m"] = float(desert.sum() / study_mask.sum())
 
     flowering_cutoff = settings["flowering_cell_minimum"]
@@ -953,13 +1094,13 @@ def build_food_deserts(config, month_name, resource, scenario="base"):
     columns = max(len(access_maps), len(distance_maps))
     fig, axes = plt.subplots(2, columns, figsize=(4.8 * columns, 9), constrained_layout=True)
     access_vmax = max(float(np.nanmax(np.where(study_mask, access_maps[0], np.nan))), desert_maximum * 2)
-    for column, (access, range_m) in enumerate(zip(access_maps, settings["gaussian_ranges_m"])):
+    for column, (access, (group_name, range_m)) in enumerate(zip(access_maps, groups)):
         display = np.where(study_mask, access, np.nan)
         image = axes[0, column].imshow(
             display, extent=extent, cmap="magma", origin="upper", vmin=0, vmax=access_vmax
         )
         axes[0, column].set_title(
-            f"{range_m:g} m accessible food\n"
+            f"Food reachable by {group_name} (~{range_m:g} m)\n"
             f"desert < {desert_maximum:g} outlined ({desert_shares[f'{range_m:g}m']:.0%} of area)"
         )
         axes[0, column].contour(
@@ -1010,7 +1151,8 @@ def build_food_deserts(config, month_name, resource, scenario="base"):
         "flowering_cell_minimum": flowering_cutoff,
         "flowering_area_share": float(flowering.sum() / study_mask.sum()),
         "connected_patches": int(patch_count),
-        "gaussian_ranges_m": settings["gaussian_ranges_m"],
+        "foraging_kernel": "exponential, weight = exp(-distance / typical distance)",
+        "foraging_groups": settings["foraging_groups"],
         "desert_access_maximum": desert_maximum,
         "desert_area_share": desert_shares,
         "patch_ladder": patch_cutoffs,
@@ -1253,7 +1395,7 @@ def build_food_connectivity(config, month_name, resource, scenario="base"):
             f"{count:,} networks · largest has {summary['largest_network_resource_share']:.0%} of food"
         )
 
-    access = gaussian_filter(food * study_mask, sigma=250 / cell_m, mode="constant")
+    access = foraging_access(food, study_mask, foraging_groups(settings)[0][1], cell_m)
     for column, (expanded, summary) in enumerate(zip(expanded_maps, summaries)):
         axes[1, column].imshow(
             np.where(study_mask, access, np.nan), extent=extent, cmap="magma", origin="upper"
@@ -1333,18 +1475,44 @@ def build_food_connectivity(config, month_name, resource, scenario="base"):
     print(f"Saved {info_path}")
 
 
+def point_foraging_access(stack, study_mask, row, col, distance_m, cell_m):
+    """foraging_access() evaluated at one cell for every band of a (bands, H, W) stack."""
+    yy, xx = np.indices(study_mask.shape)
+    distance = np.hypot(yy - row, xx - col) * cell_m
+    kernel = np.where(study_mask & (distance <= 4 * distance_m), np.exp(-distance / distance_m), 0)
+    total = kernel.sum()
+    return (stack * kernel[None]).reshape(stack.shape[0], -1).sum(axis=1) / total
+
+
+def month_span(names, months):
+    """Compress ['Jun', 'Jul', 'Aug', 'Oct'] into 'Jun–Aug, Oct'."""
+    if not names:
+        return "none"
+    indices = sorted(months.index(name) for name in names)
+    runs, start, previous = [], indices[0], indices[0]
+    for index in indices[1:] + [None]:
+        if index is not None and index == previous + 1:
+            previous = index
+            continue
+        runs.append(months[start] if start == previous else f"{months[start]}–{months[previous]}")
+        if index is not None:
+            start = previous = index
+    return ", ".join(runs)
+
+
 def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun",
-                      map_resource="nectar", map_gap_m=100):
-    """Summarize food and barriers around the study-area centre for each scenario.
+                      map_resource="nectar"):
+    """Plain-language food and barrier summary around the study-area centre.
 
     Uses already-built resource cubes, food-desert layers and connectivity layers.
-    Writes outputs/<area>/report/site_report.{png,md,json}.
+    Writes outputs/<area>/report/{site_report.md, food_calendar.png,
+    food_map.png, site_report.json}.
     """
     model = load_config(ROOT / "resource_model.json")
     settings = model["food_desert_model"]
     months = model["months"]
-    ranges = settings["gaussian_ranges_m"]
-    desert_line = settings["desert_access_maximum"]
+    groups = foraging_groups(settings)
+    line = settings["desert_access_maximum"]
     with rasterio.open(truth_path(config, "cover.tif")) as source:
         cover = source.read(1)
         transform = source.transform
@@ -1357,213 +1525,329 @@ def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun"
     yy, xx = np.indices(cover.shape)
     centre_distance = np.hypot(yy - row, xx - col) * cell_m
 
-    composition = {}
-    for range_m in ranges:
-        inside = study_mask & (centre_distance <= range_m)
-        codes, counts = np.unique(cover[inside], return_counts=True)
+    # --- Surroundings: land cover (without painted road bands) + measured fractions.
+    base_cover_path = truth_path(config, "base_cover.tif")
+    land = cover
+    if base_cover_path.exists():
+        with rasterio.open(base_cover_path) as source:
+            land = source.read(1)
+    fractions = {}
+    for kind in ("impervious", "canopy"):
+        path = truth_path(config, f"{kind}_fraction.tif")
+        if path.exists():
+            with rasterio.open(path) as source:
+                fractions[kind] = source.read(1)
+    surroundings = {}
+    for _, distance_m in groups:
+        inside = study_mask & (centre_distance <= distance_m)
+        codes, counts = np.unique(land[inside], return_counts=True)
         shares = {}
         for code, count in zip(codes, counts):
             name = TRUTH_CLASSES.get(int(code), (str(code),))[0]
-            if int(code) in (300, 301, 302):
-                name = "Roads"
-            shares[name] = shares.get(name, 0) + count / inside.sum()
-        composition[f"{range_m:g}m"] = dict(sorted(shares.items(), key=lambda item: -item[1]))
+            shares[name] = shares.get(name, 0) + float(count / inside.sum())
+        entry = {"cover": dict(sorted(shares.items(), key=lambda item: -item[1]))}
+        for kind, values in fractions.items():
+            entry[f"{kind}_mean"] = float(np.nanmean(values[inside]))
+        surroundings[f"{distance_m:g}m"] = entry
 
+    # --- Food reachable from the site for every group, month and scenario.
     available = [s for s in scenarios if (resource_dir(config, s) / "resource_cube.tif").exists()]
     if not available:
         raise FileNotFoundError("Run build-resources for at least one scenario first")
-    mask_float = study_mask.astype(np.float32)
-    curves = {}
-    analyses = {}
+    food = {}  # food[scenario][group] = {"nectar": [...], "pollen": [...], "limiting": [...]}
+    area_limiting = {}
     for scenario in available:
         with rasterio.open(resource_dir(config, scenario) / "resource_cube.tif") as source:
-            cube = source.read()
-        curves[scenario] = {}
-        for range_m in ranges:
-            sigma = range_m / cell_m
-            weight = gaussian_filter(mask_float, sigma=sigma, mode="constant")[row, col]
-            for channel_index, channel in enumerate(["nectar", "pollen"]):
-                curves[scenario][(range_m, channel)] = [
-                    float(gaussian_filter(cube[channel_index * 12 + m] * mask_float,
-                                          sigma=sigma, mode="constant")[row, col] / weight)
-                    for m in range(12)
-                ]
-        analyses[scenario] = {}
-        for kind_dir in sorted(area_dir(config, "food_deserts", scenario).glob("*_*")):
-            resource, month = kind_dir.name.rsplit("_", 1)
-            distances = {}
-            for minimum in settings["patch_minimum_bloom_m2"]:
-                path = kind_dir / "layers" / f"distance_to_patch_{minimum:g}m2_bloom.tif"
-                if path.exists():
-                    with rasterio.open(path) as source:
-                        distances[minimum] = float(source.read(1)[row, col])
-            networks = {}
-            connectivity = analysis_dir(config, "connectivity", scenario, resource, month)
+            cube = source.read(list(range(1, 25)))  # day nectar + day pollen
+        cube = np.where(study_mask[None], cube, 0)
+        area_mean = cube[:, study_mask].mean(axis=1)
+        area_limiting[scenario] = np.minimum(area_mean[:12], area_mean[12:24]).tolist()
+        food[scenario] = {}
+        for name, distance_m in groups:
+            values = point_foraging_access(cube, study_mask, row, col, distance_m, cell_m)
+            nectar, pollen = values[:12].tolist(), values[12:24].tolist()
+            food[scenario][name] = {
+                "nectar": nectar, "pollen": pollen,
+                "limiting": [min(a, b) for a, b in zip(nectar, pollen)],
+            }
+    season = list(range(months.index("Mar"), months.index("Oct") + 1))
+    low_s = "low" if "low" in available else available[0]
+    high_s = "high" if "high" in available else available[-1]
+    base_s = "base" if "base" in available else available[len(available) // 2]
+    # Months when even the best scenario's area-wide average is below the line:
+    # scarcity is the season itself, not this neighbourhood.
+    season_edge = [m for m in season if area_limiting[high_s][m] < line]
+    status = {}
+    for name, _ in groups:
+        status[name] = []
+        for m in season:
+            worst = food[low_s][name]["limiting"][m]
+            best = food[high_s][name]["limiting"][m]
+            status[name].append("enough" if worst >= line else "desert" if best < line else "depends")
+
+    # --- Nearest concentrated food patches (from connectivity layers).
+    patches = {}
+    for scenario in available:
+        patches[scenario] = {}
+        root = area_dir(config, "connectivity", scenario)
+        for analysis in sorted(path for path in root.glob("*_*") if path.is_dir()):
+            resource, month = analysis.name.rsplit("_", 1)
+            nets = {}
             for gap_m in settings["connectivity_gaps_m"]:
-                path = connectivity / "layers" / f"food_networks_gap_{gap_m:g}m.tif"
+                path = analysis / "layers" / f"food_networks_gap_{gap_m:g}m.tif"
                 if not path.exists():
                     continue
                 with rasterio.open(path) as source:
                     net = source.read(1)
-                food = net > 0
-                if not food.any():
+                is_patch = net > 0
+                if not is_patch.any():
                     continue
-                gap_distance, (near_r, near_c) = distance_transform_edt(~food, return_indices=True)
-                nearest = net[near_r[row, col], near_c[row, col]]
-                networks[gap_m] = {
-                    "nearest_patch_m": float(gap_distance[row, col] * cell_m),
-                    "share_of_patch_area": float((net == nearest).sum() / food.sum()),
-                    "network_count": int(len(np.unique(net[food]))),
+                gap, (near_r, near_c) = distance_transform_edt(~is_patch, return_indices=True)
+                nearest_id = net[near_r[row, col], near_c[row, col]]
+                nets[gap_m] = {
+                    "nearest_patch_m": float(gap[row, col] * cell_m),
+                    "linked_share": float((net == nearest_id).sum() / is_patch.sum()),
                 }
-            analyses[scenario][f"{resource} {month.capitalize()}"] = {
-                "distance_to_patch_m": distances, "networks": networks,
-            }
-
-    def desert_months(scenario, range_m):
-        result = []
-        for m in range(3, 10):  # Apr-Oct: the active season
-            low = min(curves[scenario][(range_m, "nectar")][m],
-                      curves[scenario][(range_m, "pollen")][m])
-            if low < desert_line:
-                result.append(months[m])
-        return result
+            if nets:
+                patches[scenario][f"{resource} {month.capitalize()}"] = nets
 
     major_roads = []
     roads_path = osm_path(config, "roads")
     if roads_path.exists():
         roads = gpd.read_file(roads_path).to_crs("EPSG:5070")
-        highway = roads["tags"].apply(
-            lambda tags: parse_tags(tags).get("highway") if tags is not None else None
-        ) if "tags" in roads.columns else roads.get("highway")
-        widths = {"motorway": 1.6, "trunk": 1.6, "primary": 1.2, "secondary": 0.9}
+        highway = roads["tags"].apply(lambda tags: parse_tags(tags).get("highway"))
+        widths = {"motorway": 1.8, "trunk": 1.8, "primary": 1.3, "secondary": 1.0}
         for geometry, kind in zip(roads.geometry, highway):
-            if kind not in widths or geometry is None:
-                continue
-            for line in getattr(geometry, "geoms", [geometry]):
-                xs, ys = np.asarray(line.coords).T[:2]
-                major_roads.append((((xs - transform.c) / transform.a,
-                                     (ys - transform.f) / transform.e), widths[kind]))
+            if kind in widths and geometry is not None:
+                for part in getattr(geometry, "geoms", [geometry]):
+                    xs, ys = np.asarray(part.coords).T[:2]
+                    major_roads.append((((xs - transform.c) / transform.a,
+                                         (ys - transform.f) / transform.e), widths[kind]))
 
     report_dir = area_dir(config, "report")
-    colors = {"low": "#c0392b", "base": "#7f8c8d", "high": "#27ae60"}
-    map_scenarios = [s for s in ("base", "high") if s in available] or available[:1]
-    fig = plt.figure(figsize=(7.5 + 6.2 * len(map_scenarios), 7.6))
-    grid = fig.add_gridspec(1, 1 + len(map_scenarios), width_ratios=[1.25] + [1] * len(map_scenarios))
+    for stale in ("site_report.png",):
+        (report_dir / stale).unlink(missing_ok=True)
+    status_colors = {"enough": "#5aae61", "depends": "#f6d55c", "desert": "#d6604d"}
+    status_text = {
+        "enough": "enough food in every lawn scenario",
+        "depends": "depends on how lawns and gardens are kept",
+        "desert": "food desert in every scenario",
+    }
+
+    # --- Figure 1: food calendar + season curves.
+    fig = plt.figure(figsize=(15, 8.6))
+    grid = fig.add_gridspec(2, 1, height_ratios=[1, 1.45], hspace=0.38)
     ax = fig.add_subplot(grid[0])
-    small = ranges[0]
-    for scenario in available:
-        ax.plot(months, curves[scenario][(small, "nectar")], color=colors.get(scenario), lw=2.4,
-                label=f"{scenario}: nectar")
-        ax.plot(months, curves[scenario][(small, "pollen")], color=colors.get(scenario), lw=1.6,
-                ls="--", label=f"{scenario}: pollen")
-    ax.axhspan(0, desert_line, color="k", alpha=0.06)
-    ax.axhline(desert_line, color="k", lw=1)
-    ax.text(0.1, desert_line * 1.06, f"food-desert line ({desert_line:g})", fontsize=9)
-    ax.set_ylabel("accessible food (relative units per m²)")
-    ax.set_title(f"Food within small-bee range ({small:g} m) of home\nby lawn/garden scenario")
-    ax.legend(fontsize=8, ncol=len(available), loc="upper right")
-    ax.grid(alpha=0.3)
+    for r, (name, distance_m) in enumerate(groups):
+        for c, m in enumerate(season):
+            state = status[name][c]
+            ax.add_patch(plt.Rectangle((c, r), 0.96, 0.92, color=status_colors[state]))
+            ratio = food[base_s][name]["limiting"][m] / line
+            ax.text(c + 0.48, r + 0.46, f"{ratio:.1f}×", ha="center", va="center", fontsize=11,
+                    color="black" if state != "desert" else "white")
+    ax.set_xlim(0, len(season))
+    ax.set_ylim(len(groups), 0)
+    ax.set_xticks(np.arange(len(season)) + 0.48,
+                  [months[m] + ("*" if m in season_edge else "") for m in season], fontsize=11)
+    ax.set_yticks(np.arange(len(groups)) + 0.46,
+                  [f"{name}\n(~{distance_m:g} m from nest)" for name, distance_m in groups], fontsize=10)
+    ax.tick_params(length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    ax.set_title(
+        "Food calendar for bees living at home — is there enough to eat?\n"
+        f"number = {base_s}-scenario food as a multiple of the food-desert line "
+        "(the scarcer of nectar and pollen)",
+        fontsize=12,
+    )
+    handles = [plt.Rectangle((0, 0), 1, 1, color=status_colors[k]) for k in status_colors]
+    ax.legend(handles, [status_text[k] for k in status_colors], loc="upper center",
+              bbox_to_anchor=(0.5, -0.16), ncol=3, frameon=False, fontsize=10)
+
+    ax = fig.add_subplot(grid[1])
+    group_colors = ["#1b7837", "#2166ac", "#b35806"]
+    x_months = np.arange(12)
+    for (name, distance_m), color in zip(groups, group_colors):
+        lows = np.asarray(food[low_s][name]["limiting"]) / line
+        highs = np.asarray(food[high_s][name]["limiting"]) / line
+        bases = np.asarray(food[base_s][name]["limiting"]) / line
+        ax.fill_between(x_months, lows, highs, color=color, alpha=0.13)
+        ax.plot(x_months, bases, color=color, lw=2.4, marker="o", ms=4,
+                label=f"{name} (~{distance_m:g} m)")
+    ax.axhspan(0, 1, color="#d6604d", alpha=0.10)
+    ax.axhline(1, color="#b2182b", lw=1.2)
+    ax.text(0.15, 1.05, "food-desert line", color="#b2182b", fontsize=10)
+    ax.set_xticks(x_months, months)
+    ax.set_xlim(-0.3, 11.3)
     ax.set_ylim(bottom=0)
+    ax.set_ylabel("food reachable from home\n(× food-desert line)")
+    ax.set_title(f"Through the year: line = {base_s} scenario, shading = {low_s} to {high_s} lawn/garden range",
+                 fontsize=12)
+    ax.grid(alpha=0.25)
+    ax.legend(loc="upper right", fontsize=10)
+    footnote = (
+        "Provisional model from land cover, measured paving and tree canopy, and assumed flower "
+        "curves. Trust the pattern and the scenario spread more than exact values."
+    )
+    if season_edge:
+        footnote = ("* Month marked with a star: scarce across the whole study area — the season, "
+                    "not the neighbourhood.\n" + footnote)
+    fig.text(0.5, 0.0, footnote, ha="center", va="top", fontsize=9, color="#444444")
+    calendar_path = report_dir / "food_calendar.png"
+    fig.savefig(calendar_path, dpi=130, bbox_inches="tight")
+    plt.close(fig)
+
+    # --- Figure 2: where the food is, for small bees, in each scenario.
+    small_name, small_m = groups[0]
+    map_scenarios = [s for s in ("low", "base", "high") if s in available]
+    levels = np.array([0, 0.5, 1, 1.5, 2, 3, 100]) * line
+    level_colors = ["#b2182b", "#f4a582", "#d9f0d3", "#a6dba0", "#5aae61", "#1b7837"]
+    level_labels = ["< ½×  severe desert", "½–1×  food desert", "1–1.5×  thin", "1.5–2×  fair",
+                    "2–3×  good", "> 3×  rich"]
+    fig, axes = plt.subplots(1, len(map_scenarios), figsize=(6.2 * len(map_scenarios), 7.4))
+    axes = np.atleast_1d(axes)
     theta = np.linspace(0, 2 * np.pi, 240)
-    for index, scenario in enumerate(map_scenarios, 1):
-        ax = fig.add_subplot(grid[index])
+    for ax, scenario in zip(axes, map_scenarios):
         desert_dir = analysis_dir(config, "food_deserts", scenario, map_resource, map_month)
-        with rasterio.open(desert_dir / "layers" / f"accessible_food_gaussian_{small:g}m.tif") as source:
+        with rasterio.open(desert_dir / "layers" / f"accessible_food_{small_m:g}m.tif") as source:
             access = source.read(1)
         net_path = (analysis_dir(config, "connectivity", scenario, map_resource, map_month)
-                    / "layers" / f"food_networks_gap_{map_gap_m:g}m.tif")
-        with rasterio.open(net_path) as source:
-            net = source.read(1)
+                    / "layers" / f"food_networks_gap_{settings['connectivity_gaps_m'][0]:g}m.tif")
         image = np.ones((*cover.shape, 4))
-        level = np.clip(access / (3 * desert_line), 0, 1)
-        image[study_mask, :3] = (1 - 0.55 * level[study_mask])[:, None] * np.array([1, 1, 1])
-        desert = study_mask & (access < desert_line)
-        image[desert] = to_rgba("#e9a3a3")
-        palette = plt.get_cmap("tab20")
-        for network_id in np.unique(net[net > 0]):
-            image[net == network_id] = palette((int(network_id) - 1) % 20)
+        bins = np.clip(np.digitize(access, levels) - 1, 0, len(level_colors) - 1)
+        for index, color in enumerate(level_colors):
+            image[study_mask & (bins == index)] = to_rgba(color)
+        image[~study_mask] = (1, 1, 1, 0)
         ax.imshow(image, interpolation="nearest")
+        if net_path.exists():
+            with rasterio.open(net_path) as source:
+                patch_mask = (source.read(1) > 0).astype(float)
+            ax.contour(patch_mask, levels=[0.5], colors="#3f007d", linewidths=0.9)
         for (xs, ys), width in major_roads:
-            ax.plot(xs, ys, color="#222222", lw=width, alpha=0.75)
-        for range_m, style in zip(ranges, ["-", "--", ":"]):
-            ax.plot(col + range_m / cell_m * np.cos(theta), row + range_m / cell_m * np.sin(theta),
-                    color="k", ls=style, lw=1.2)
-        ax.plot(col, row, marker="*", ms=17, mfc="gold", mec="k")
+            ax.plot(xs, ys, color="#222222", lw=width, alpha=0.7)
+        for (name, distance_m), style in zip(groups, ["-", "--", ":"]):
+            ax.plot(col + distance_m / cell_m * np.cos(theta), row + distance_m / cell_m * np.sin(theta),
+                    color="black", ls=style, lw=1.3)
+            ax.text(col, row - distance_m / cell_m - 4, f"{distance_m:g} m", ha="center",
+                    va="bottom", fontsize=8, bbox={"fc": "white", "ec": "none", "alpha": 0.7, "pad": 1})
+        ax.plot(col, row, marker="*", ms=19, mfc="gold", mec="black")
         ax.set_xlim(0, cover.shape[1])
         ax.set_ylim(cover.shape[0], 0)
         ax.set_axis_off()
-        ax.set_title(
-            f"{scenario.capitalize()} scenario, {map_month} {map_resource}\n"
-            f"pink = food desert at {small:g} m range\n"
-            f"colours = food-patch networks (≤{map_gap_m:g} m gaps)"
-        )
-    fig.text(
-        0.5, 0.015,
-        "Grey = diffuse food within reach (darker = more). Black lines = major roads. Rings = "
-        + " / ".join(f"{r:g} m" for r in ranges)
-        + " bee ranges. Provisional model: patterns and scenario differences matter more than values.",
-        ha="center", fontsize=9,
+        ax.set_title(f"{scenario.capitalize()} lawn/garden scenario", fontsize=13)
+    handles = [plt.Rectangle((0, 0), 1, 1, color=color) for color in level_colors]
+    handles += [plt.Line2D([], [], color="#3f007d", lw=1.2),
+                plt.Line2D([], [], color="#222222", lw=1.5),
+                plt.Line2D([], [], marker="*", ls="", ms=13, mfc="gold", mec="black")]
+    labels = level_labels + ["meadow/wetland-grade flower patch (outline)", "major road", "home"]
+    fig.legend(handles, labels, loc="lower center", ncol=5, frameon=False, fontsize=10)
+    fig.suptitle(
+        f"Where {small_name} can find {map_resource} in {map_month} — food within ~{small_m:g} m "
+        "of each spot, as a multiple of the food-desert line\n"
+        "Red areas are hard for small bees to live in or cross; rings show typical ranges of "
+        + ", ".join(f"{name} ({distance_m:g} m)" for name, distance_m in groups),
+        fontsize=12,
     )
-    fig.tight_layout(rect=(0, 0.04, 1, 1))
-    figure_path = report_dir / "site_report.png"
-    fig.savefig(figure_path, dpi=120)
+    fig.tight_layout(rect=(0, 0.09, 1, 0.93))
+    map_path = report_dir / "food_map.png"
+    fig.savefig(map_path, dpi=120)
     plt.close(fig)
 
+    # --- Plain-language markdown.
     lines = [
         f"# Pollinator food report: {config.get('name', 'study area')}",
         "",
-        "Provisional model output. Values are relative floral capacity, not measurements;",
-        "compare scenarios and months rather than reading absolute numbers.",
+        "A provisional estimate of how much flower food bees living at this spot can reach, "
+        "and where food is missing nearby. Values come from satellite land cover, measured "
+        "paving and tree canopy, and assumed seasonal flower curves; the lawn/garden scenarios "
+        "show how much the answer depends on how yards are kept.",
         "",
-        f"- Study area: {config['radius_miles']:g}-mile radius; site is {edge_m:,.0f} m from its edge.",
-        f"- Food desert: accessible food below {desert_line:g} within the bee range.",
-        f"- Food patch: cells ≥ {settings['flowering_cell_minimum']:g}/m²; "
-        f"network patches ≥ {settings['connectivity_patch_minimum_bloom_m2']:g} m² full-bloom equivalent.",
+        "## Key findings",
         "",
-        "![Site report](site_report.png)",
-        "",
-        "## Land cover near the site",
-        "",
-        "| Within | Main cover |",
-        "|---|---|",
     ]
-    for key, shares in composition.items():
-        top = ", ".join(f"{name} {share:.0%}" for name, share in shares.items() if share >= 0.03)
-        lines.append(f"| {key} | {top} |")
-    lines += ["", "## Food-desert months (Apr–Oct)", "",
-              "| Scenario | " + " | ".join(f"{r:g} m range" for r in ranges) + " |",
-              "|---|" + "---|" * len(ranges)]
+    for name, distance_m in groups:
+        states = dict(zip([months[m] for m in season], status[name]))
+        enough = [m for m, s in states.items() if s == "enough"]
+        depends = [m for m, s in states.items() if s == "depends"]
+        desert = [m for m, s in states.items() if s == "desert"]
+        lines.append(
+            f"- **{name.capitalize()} (~{distance_m:g} m):** enough food in every scenario "
+            f"{month_span(enough, months)}; depends on lawns/gardens {month_span(depends, months)}; "
+            f"desert in every scenario {month_span(desert, months)}."
+        )
+    if season_edge:
+        lines.append(
+            f"- **Season edges:** {month_span([months[m] for m in season_edge], months)} are below "
+            "the line across the whole study area, so that scarcity is the season, not this spot. "
+            "Early bloomers (crocus, willow, maple) and late asters/goldenrod are what help here."
+        )
+    small_env = surroundings[f"{groups[0][1]:g}m"]
+    if "impervious_mean" in small_env:
+        lines.append(
+            f"- **Surroundings (within {groups[0][1]:g} m):** {small_env['impervious_mean']:.0%} paved or "
+            f"roofed and {small_env['canopy_mean']:.0%} tree canopy (measured)."
+        )
     for scenario in available:
-        cells = [", ".join(desert_months(scenario, r)) or "none" for r in ranges]
-        lines.append(f"| {scenario} | " + " | ".join(cells) + " |")
-    lines += ["", "## Nearest concentrated food patches", "",
-              "| Scenario | Analysis | Nearest patch | Its network share of patch area (by gap) |",
-              "|---|---|---|---|"]
-    for scenario in available:
-        for name, result in analyses[scenario].items():
-            nets = result["networks"]
-            if not nets:
-                continue
-            nearest = min(n["nearest_patch_m"] for n in nets.values())
-            shares = ", ".join(f"{gap:g} m: {n['share_of_patch_area']:.0%}" for gap, n in nets.items())
-            lines.append(f"| {scenario} | {name} | {nearest:,.0f} m | {shares} |")
+        for name, nets in patches.get(scenario, {}).items():
+            first_gap = min(nets)
+            largest_gap = max(nets)
+            lines.append(
+                f"- **Concentrated flower patches ({scenario}, {name}):** nearest is "
+                f"{nets[first_gap]['nearest_patch_m']:,.0f} m away; bees willing to cross "
+                f"{largest_gap:g} m gaps can reach {nets[largest_gap]['linked_share']:.0%} of all patch area from it."
+            )
+            break
+    lines += [
+        "",
+        "![Food calendar](food_calendar.png)",
+        "",
+        "![Food map](food_map.png)",
+        "",
+        "## How to read this",
+        "",
+        f"- **Food-desert line:** food within a bee's typical range averages below {line:g} "
+        "relative units per m² (about a third of a slightly weedy lawn at its spring peak). "
+        "Multiples like 2.0× mean twice that.",
+        "- **Typical ranges** use an exponential distance decay (Lonsdorf et al. 2009 / InVEST): "
+        "nearby flowers count most. Bees can fly farther, at a cost.",
+        "- **Scenarios:** *low* = tidy treated lawns, few gardens; *base* = Jeff's original guess; "
+        "*high* = clover/dandelion-friendly lawns and more beds.",
+        "- **Concentrated patches** are connected areas of at least "
+        f"{settings['flowering_cell_minimum']:g} per m² holding at least "
+        f"{settings['connectivity_patch_minimum_bloom_m2']:g} m² of full-bloom equivalent "
+        "(meadows, wetlands, flowering parks).",
+        "",
+        "## Surroundings",
+        "",
+        "| Within | Paved/roofed | Tree canopy | Main land cover (satellite class) |",
+        "|---|---|---|---|",
+    ]
+    for key, entry in surroundings.items():
+        top = ", ".join(f"{name} {share:.0%}" for name, share in entry["cover"].items() if share >= 0.04)
+        imp = f"{entry['impervious_mean']:.0%}" if "impervious_mean" in entry else "–"
+        can = f"{entry['canopy_mean']:.0%}" if "canopy_mean" in entry else "–"
+        lines.append(f"| {key} | {imp} | {can} | {top} |")
+    lines += [
+        "",
+        f"Study area: {config['radius_miles']:g}-mile radius; this spot is {edge_m:,.0f} m from its edge.",
+    ]
     report_path = report_dir / "site_report.md"
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     info = {
         "site_cell_row_col": [int(row), int(col)],
         "distance_to_study_edge_m": edge_m,
-        "composition": composition,
-        "curves": {s: {f"{r:g}m_{c}": v for (r, c), v in d.items()} for s, d in curves.items()},
-        "desert_months": {s: {f"{r:g}m": desert_months(s, r) for r in ranges} for s in available},
-        "patch_analyses": {
-            s: {name: {"distance_to_patch_m": {f"{k:g}": v for k, v in a["distance_to_patch_m"].items()},
-                       "networks": {f"{k:g}": v for k, v in a["networks"].items()}}
-                for name, a in analyses[s].items()}
-            for s in available
-        },
+        "desert_line": line,
+        "foraging_groups": settings["foraging_groups"],
+        "surroundings": surroundings,
+        "food_reachable": food,
+        "calendar_months": [months[m] for m in season],
+        "calendar_status": status,
+        "patches": {s: {n: {f"{g:g}": v for g, v in nets.items()} for n, nets in d.items()}
+                    for s, d in patches.items()},
     }
     (report_dir / "site_report.json").write_text(json.dumps(info, indent=2) + "\n")
-    print(f"Saved {figure_path}")
+    print(f"Saved {calendar_path}")
+    print(f"Saved {map_path}")
     print(f"Saved {report_path}")
 
 
@@ -1835,6 +2119,90 @@ def fetch_nlcd(config):
     print(f"Saved {path} ({len(response.content) / 1e6:.1f} MB)")
 
 
+FRACTION_LAYERS = {
+    "impervious": {
+        "service": (
+            "https://dmsdata.cr.usgs.gov/geoserver/"
+            "mrlc_Fractional-Impervious-Surface-Native_conus_year_data/wcs"
+        ),
+        "coverage": "Fractional-Impervious-Surface-Native_conus_year_data",
+        "year_key": "nlcd_year",
+        "default_year": 2025,
+        "annual_time": True,
+        "source": "USGS Annual NLCD Collection 1.2 Fractional Impervious Surface",
+    },
+    "canopy": {
+        "service": "https://www.mrlc.gov/geoserver/mrlc_download/wcs",
+        "coverage": "mrlc_download:nlcd_tcc_conus_{year}_v2021-4",
+        "year_key": "canopy_year",
+        "default_year": 2021,
+        "annual_time": False,
+        "source": "USFS/NLCD Tree Canopy Cover v2021-4 (latest CONUS release)",
+    },
+}
+
+
+def fraction_layer_path(kind, year):
+    return DATA / f"{kind}_{year}.tif"
+
+
+def fetch_fraction_layer(config, kind):
+    """Download a 0–100 percent cover layer (impervious or tree canopy) via WCS.
+
+    The raster is clipped to the configured study circle. Run it with the
+    largest (regional) config so smaller study areas can reuse the file.
+    """
+    spec = FRACTION_LAYERS[kind]
+    year = config.get(spec["year_key"], spec["default_year"])
+    area = study_area(config)
+    projected = area.to_crs("EPSG:5070")
+    west, south, east, north = projected.total_bounds
+    params = {
+        "service": "WCS", "version": "1.0.0", "request": "GetCoverage",
+        "coverage": spec["coverage"].format(year=year), "format": "GeoTIFF",
+        "crs": "EPSG:5070", "bbox": f"{west},{south},{east},{north}",
+        "resx": 30, "resy": 30,
+    }
+    if spec["annual_time"]:
+        params["time"] = f"{year}-01-01T00:00:00.000Z"
+    print(f"Requesting {spec['source']} {year} ...", flush=True)
+    response = requests.get(spec["service"], params=params, timeout=300)
+    response.raise_for_status()
+    if not response.headers.get("content-type", "").startswith("image/"):
+        raise RuntimeError(f"WCS did not return a raster: {response.text[:500]}")
+    DATA.mkdir(exist_ok=True)
+    raw_path = DATA / f"{kind}_{year}_bbox.tif"
+    raw_path.write_bytes(response.content)
+    path = fraction_layer_path(kind, year)
+    with rasterio.open(raw_path) as source:
+        data = source.read(1)
+        valid = data <= 100
+        percent = np.where(valid, data, 255).astype(np.uint8)
+        profile = source.profile.copy()
+        profile.update(dtype="uint8", nodata=255, compress="deflate", count=1)
+        memory_profile = profile.copy()
+        with rasterio.io.MemoryFile() as memory:
+            with memory.open(**memory_profile) as dataset:
+                dataset.write(percent, 1)
+                clipped, transform = mask(dataset, projected.geometry, crop=True, nodata=255)
+        profile.update(height=clipped.shape[1], width=clipped.shape[2], transform=transform)
+        with rasterio.open(path, "w", **profile) as destination:
+            destination.write(clipped)
+    raw_path.unlink()
+    values = clipped[0][clipped[0] <= 100]
+    metadata = {
+        "source": spec["source"],
+        "year": year,
+        "units": "percent of 30 m pixel",
+        "service_request": response.url,
+        "resolution_m": 30,
+        "mean_percent": float(values.mean()) if values.size else None,
+        "retrieved_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    (DATA / f"{kind}_{year}.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    print(f"Saved {path} (mean {metadata['mean_percent']:.1f}% over the study circle)")
+
+
 NLCD_CLASSES = {
     11: ("Open water", "#466b9f"),
     12: ("Snow/ice", "#d1def8"),
@@ -1945,6 +2313,8 @@ def main():
             "build-food-deserts",
             "build-food-connectivity",
             "site-report",
+            "fetch-impervious",
+            "fetch-canopy",
         ],
     )
     parser.add_argument("--config", type=Path, default=ROOT / "config.json")
@@ -1995,6 +2365,10 @@ def main():
         build_food_deserts(config, args.month, args.resource, args.scenario)
     elif args.command == "build-food-connectivity":
         build_food_connectivity(config, args.month, args.resource, args.scenario)
+    elif args.command == "fetch-impervious":
+        fetch_fraction_layer(config, "impervious")
+    elif args.command == "fetch-canopy":
+        fetch_fraction_layer(config, "canopy")
     elif args.command == "site-report":
         build_site_report(config)
 

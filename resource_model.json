@@ -9,6 +9,7 @@
     "lawn_very_weedy": {"nectar": [0, 0, 0.07, 0.38, 0.35, 0.24, 0.32, 0.38, 0.28, 0.11, 0, 0], "pollen": [0, 0, 0.1, 0.42, 0.35, 0.22, 0.27, 0.3, 0.21, 0.07, 0, 0], "night_fraction": 0.04},
     "garden_typical": {"nectar": [0, 0, 0.03, 0.22, 0.42, 0.58, 0.7, 0.72, 0.58, 0.3, 0.04, 0], "pollen": [0, 0, 0.04, 0.25, 0.46, 0.6, 0.68, 0.66, 0.5, 0.24, 0.03, 0], "night_fraction": 0.08},
     "deciduous_tree": {"nectar": [0, 0, 0.1, 0.62, 0.72, 0.2, 0.05, 0.03, 0.02, 0, 0, 0], "pollen": [0, 0, 0.18, 0.76, 0.8, 0.22, 0.04, 0.02, 0.01, 0, 0, 0], "night_fraction": 0.02},
+    "urban_tree": {"nectar": [0, 0, 0.12, 0.55, 0.6, 0.3, 0.12, 0.03, 0.02, 0, 0, 0], "pollen": [0, 0, 0.22, 0.65, 0.6, 0.25, 0.08, 0.02, 0.01, 0, 0, 0], "night_fraction": 0.03, "note": "Street/yard canopy: maples (Mar-Apr), ornamental cherry/crabapple/redbud (Apr-May), black locust, honeylocust, catalpa and linden (late May-Jul). Provisional shape, not measured."},
     "evergreen_tree": {"nectar": [0, 0, 0.01, 0.04, 0.08, 0.05, 0.03, 0.02, 0.01, 0, 0, 0], "pollen": [0, 0, 0.03, 0.18, 0.28, 0.12, 0.03, 0.01, 0, 0, 0, 0], "night_fraction": 0.01},
     "shrub": {"nectar": [0, 0, 0.04, 0.3, 0.48, 0.48, 0.4, 0.34, 0.22, 0.08, 0, 0], "pollen": [0, 0, 0.06, 0.34, 0.52, 0.46, 0.34, 0.28, 0.18, 0.05, 0, 0], "night_fraction": 0.06},
     "grassland": {"nectar": [0, 0, 0.02, 0.12, 0.34, 0.58, 0.72, 0.76, 0.62, 0.3, 0.02, 0], "pollen": [0, 0, 0.03, 0.15, 0.38, 0.62, 0.74, 0.7, 0.52, 0.22, 0.02, 0], "night_fraction": 0.08},
@@ -25,8 +26,8 @@
     "11": {"none": 1.0},
     "21": {"lawn": 0.65, "garden_typical": 0.1, "deciduous_tree": 0.1, "none": 0.15},
     "22": {"lawn": 0.47, "garden_typical": 0.08, "deciduous_tree": 0.1, "none": 0.35},
-    "23": {"lawn": 0.2, "garden_typical": 0.04, "deciduous_tree": 0.06, "none": 0.7},
-    "24": {"lawn": 0.06, "garden_typical": 0.02, "deciduous_tree": 0.02, "none": 0.9},
+    "23": {"lawn_commercial": 0.22, "garden_typical": 0.02, "deciduous_tree": 0.06, "none": 0.7},
+    "24": {"lawn_commercial": 0.07, "garden_typical": 0.01, "deciduous_tree": 0.02, "none": 0.9},
     "31": {"none": 1.0},
     "41": {"deciduous_tree": 1.0},
     "42": {"evergreen_tree": 1.0},
@@ -54,9 +55,14 @@
   },
   "food_desert_model": {
     "description": "Fixed thresholds in the same relative capacity units as the archetype curves, so maps are comparable across months and scenarios. They are visualization levels, not biological starvation thresholds.",
-    "gaussian_ranges_m": [250, 500, 1500],
-    "flowering_cell_minimum": 0.15,
-    "flowering_cell_note": "A cell counts as a food patch at >= 0.15 per m2: about a slightly weedy lawn at its spring peak (0.16-0.18).",
+    "foraging_groups": [
+      {"name": "small solitary bees", "typical_distance_m": 250},
+      {"name": "bumblebees", "typical_distance_m": 750},
+      {"name": "honey bees", "typical_distance_m": 1500}
+    ],
+    "foraging_note": "Typical foraging distances for an exponential distance-decay kernel as in Lonsdorf et al. 2009 / InVEST. Rough literature-scale values; species and colonies vary widely.",
+    "flowering_cell_minimum": 0.25,
+    "flowering_cell_note": "A cell is part of a concentrated flower patch at >= 0.25 per m2: meadow, wetland, pasture or garden-grade bloom. Ordinary yards with measured paving and canopy score about 0.1-0.2 and count as diffuse food, not patches.",
     "desert_access_maximum": 0.05,
     "desert_note": "A location is a food desert when kernel-weighted food within the travel range averages < 0.05 per m2, roughly a third of the food-cell level.",
     "patch_minimum_bloom_m2": [0, 500, 2500, 10000],
@@ -67,6 +73,19 @@
     "minimum_core_area_m2": 2500,
     "bridge_base_gap_m": 50,
     "bridge_search_radius_m": 100
+  },
+  "measured_fraction_model": {
+    "description": "Used when build-truth has written impervious_fraction.tif and canopy_fraction.tif (fetch-impervious, fetch-canopy). Developed cells use measured pavement/roof and tree-canopy fractions instead of the fixed none/tree shares in truth_code_mixtures; their lawn/garden ratio still comes from the mixture and lawn scenario. Other classes are scaled by (1 - impervious).",
+    "enabled": true,
+    "developed_codes": [21, 22, 23, 24],
+    "ground_archetypes": ["lawn_weed_free", "lawn_slightly_weedy", "lawn_very_weedy", "garden_typical"],
+    "tree_archetype": "urban_tree",
+    "canopy_shading_of_ground": 0.5,
+    "canopy_shading_note": "Fraction of ground flowering lost under full canopy (shade, leaf litter); a guess."
+  },
+  "commercial_lawn": {
+    "description": "Turf in medium/high-intensity development (commercial, industrial, apartment grounds) is usually contractor-mowed and treated, and landscape beds are mostly mulch and shrubs, so 'lawn_commercial' uses this fixed mix in every scenario.",
+    "lawn_mix": {"lawn_weed_free": 0.7, "lawn_slightly_weedy": 0.3}
   },
   "lawn_scenarios": {
     "description": "Every truth-code 'lawn' share is split by the chosen scenario. garden_scale multiplies each developed class's garden share; the difference is taken from (or returned to) its lawn share. Low and high are deliberately wide bounds around Jeff's base memory-based guess, not survey data.",

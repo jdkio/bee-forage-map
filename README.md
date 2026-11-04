@@ -24,6 +24,8 @@ Use Jeff's shared Python environment:
 ~/.openclaw/shared/venv/bin/python bees.py preview-nlcd
 ~/.openclaw/shared/venv/bin/python bees.py fetch-cdl
 ~/.openclaw/shared/venv/bin/python bees.py preview-cdl
+~/.openclaw/shared/venv/bin/python bees.py fetch-impervious
+~/.openclaw/shared/venv/bin/python bees.py fetch-canopy
 ~/.openclaw/shared/venv/bin/python bees.py build-truth
 ~/.openclaw/shared/venv/bin/python bees.py preview-truth
 ~/.openclaw/shared/venv/bin/python bees.py build-resources --config config_poc_east.json
@@ -58,6 +60,14 @@ actual 30 m class values for the configured year. It clips the result to the
 circular study area and records the exact service request. Unlike a WMS map
 image, this raster retains the numeric land-cover classes needed for analysis.
 
+`fetch-impervious` downloads Annual NLCD fractional impervious surface (percent
+paved or roofed per 30 m pixel) for `nlcd_year` from the same USGS service, and
+`fetch-canopy` downloads USFS/NLCD Tree Canopy Cover for `canopy_year` (default
+2021, the latest CONUS release) from MRLC. Run both with the regional
+`config.json` so every smaller study area inside it can reuse the files.
+`build-truth` resamples them onto each area's 10 m grid as
+`landscape/impervious_fraction.tif` and `landscape/canopy_fraction.tif`.
+
 Generated data and previews live under `data/` and `outputs/`; they are ignored
 by Git because they can be regenerated. Hand-made point annotations exported
 from the interactive map are not regenerable; keep them in `data/annotations/`.
@@ -76,7 +86,8 @@ outputs/
     connectivity/<scenario>/<resource>_<month>/
                                  preview.png, core_islands_preview.png, info.json,
                                  all_layers.tif, layers/
-    report/                      site_report.md/.png/.json from site-report
+    report/                      site_report.md, food_calendar.png, food_map.png,
+                                 site_report.json from site-report
 ```
 
 ## Home-centered analysis
@@ -98,9 +109,14 @@ python bees.py site-report --config config_home.json
 Repeat the three `build-*` commands with `--scenario low` and `--scenario high`,
 and with other month/resource pairs (for example `--month Jul --resource
 pollen`). `site-report` uses whatever has been built. It writes
-`outputs/home/report/site_report.md` with land cover near the site,
-food-desert months at each bee range for each scenario, and the nearest
-concentrated food patches, plus a summary figure.
+`outputs/home/report/site_report.md`: plain-language key findings, measured
+paving and canopy near the site, and two figures. `food_calendar.png` shows,
+for each bee group and month, whether there is enough food in every lawn
+scenario, only in some, or in none, and how many times above the food-desert
+line the base scenario sits; months that are scarce across the whole study
+area are starred as season edges. `food_map.png` maps food within small-bee
+range in the low, base, and high scenarios on one shared scale, with major
+roads, flower-patch outlines, and bee-range rings.
 
 ## Evidence fusion
 
@@ -131,7 +147,16 @@ aerial imagery and field visits can later correct that derived layer without
 rewriting the source data.
 
 `build-resources` applies the editable, explicitly provisional archetype curves
-in `resource_model.json` to the fused cover raster. It writes a 36-band resource
+in `resource_model.json` to the fused cover raster. When the impervious and
+canopy layers exist, it uses them per cell (`measured_fraction_model`): a
+developed cell's ground food is (1 − impervious) × (1 − ½ × canopy shading) ×
+its lawn/garden mix, plus canopy × the `urban_tree` flowering curve (maples,
+ornamental fruit trees, locusts, catalpa, linden); other classes are scaled by
+(1 − impervious). This replaces the fixed "none" and tree shares, and it uses
+`landscape/base_cover.tif` (cover before OSM roads are painted on), because
+buffered roads rasterized at 10 m turn a street into a 20–30 m band and
+double-count pavement that NLCD already measures. Without the layers the fixed
+class mixtures are used. It writes a 36-band resource
 cube (monthly daytime nectar, daytime pollen, and nighttime nectar), seasonal
 map panels, an aggregate annual curve, and metadata containing the model status
 and band order. These scores are scenario assumptions for validation and model
@@ -143,15 +168,19 @@ scenarios in `resource_model.json`. Each developed class has a single `lawn`
 share that the scenario splits into weed-free, slightly weedy, and very weedy
 lawn; `garden_scale` also shifts area between lawn and garden. `base` is the
 original personal-memory guess (one-third manicured, 17/30 slightly weedy,
-one-tenth very weedy) and keeps the original file names; `low` and `high` add
-`_low`/`_high` to every resource, desert, and connectivity output. Pass the
-same `--scenario` to all three commands. Compare scenarios before trusting any
+one-tenth very weedy). Medium- and high-intensity development uses a fixed
+`commercial_lawn` mix (contractor-mowed, mostly weed-free turf) in every
+scenario. Each scenario writes to its own `<scenario>/` output folder; pass
+the same `--scenario` to all three commands. Compare scenarios before trusting any
 answer about residential areas.
 
 `build-food-deserts` makes a deliberately lightweight accessibility product for
-one month and resource channel. It Gaussian-smooths the resource map at the
-editable travel scales in `resource_model.json` and marks a food desert where
-accessible food falls below the fixed `desert_access_maximum`. It also
+one month and resource channel. For each bee group in `foraging_groups` (small
+solitary bees ~250 m, bumblebees ~750 m, honey bees ~1500 m) it averages the
+food around every cell with an exponential distance-decay kernel,
+exp(−distance / typical distance), as in the Lonsdorf et al. (2009) / InVEST
+pollination model, and marks a food desert where that falls below the fixed
+`desert_access_maximum`. It also
 calculates distance to food patches of increasing size. A patch is connected
 cells at or above the fixed `flowering_cell_minimum`, and its size is a
 full-strength bloom equivalent in m². Because the thresholds are fixed instead

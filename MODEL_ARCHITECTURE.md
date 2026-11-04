@@ -127,8 +127,11 @@ segmentation. Use roads/water and image-gradient strength to constrain merges.
 
 ## Next concrete steps
 
-1. Add Annual NLCD fractional impervious and impervious-descriptor ingestion.
-2. Improve residential surface fractions with roads, buildings, and parcels.
+1. Done: Annual NLCD fractional impervious and USFS tree canopy now set
+   per-cell paving and canopy (`measured_fraction_model`). Still open: the
+   impervious descriptor (roads vs. buildings) and parcels.
+2. Improve residential lawn/garden shares with parcels, aerial samples, or a
+   short neighbourhood walk survey (the biggest remaining uncertainty).
 3. Extend the low/base/high lawn scenarios (now implemented with `--scenario`) to
    other uncertain archetypes, without changing the landscape layer.
 4. Add an interactive seasonal resource viewer or date slider.
