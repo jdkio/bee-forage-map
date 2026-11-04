@@ -8,10 +8,19 @@ city center. Edit `config.json` to change the center, radius, or CDL year.
 
 ## Setup
 
-Use Jeff's shared Python environment:
+On the Linux machine, use Jeff's shared Python environment:
 
 ```bash
 ~/.openclaw/shared/venv/bin/python -m pip install -r requirements.txt
+```
+
+On Windows (or anywhere else), make a project virtual environment; the
+examples below then work with `python` replaced by `.venv\Scripts\python`
+(or `.venv/bin/python`):
+
+```bash
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
 ```
 
 ## Acquire data
@@ -116,7 +125,30 @@ scenario, only in some, or in none, and how many times above the food-desert
 line the base scenario sits; months that are scarce across the whole study
 area are starred as season edges. `food_map.png` maps food within small-bee
 range in the low, base, and high scenarios on one shared scale, with major
-roads, flower-patch outlines, and bee-range rings.
+roads, flower-patch outlines, and bee-range rings. `what_would_help.png`
+estimates how much replacing some lawn with a season-long pollinator bed would
+raise small-bee food (in your yard alone, in 1 in 10 nearby yards, in every
+yard; settings in `planting_ideas`), and shows which assumption changes the
+July/September answer most when varied one at a time.
+
+### Neighbourhood walk survey
+
+How lawns and gardens are kept is the biggest remaining uncertainty. To replace
+the guessed scenarios with an observation, walk a loop of nearby streets in late
+spring or summer, tally front lawns as `no_flowers`, `some_flowers`, or
+`lots_of_flowers`, and count lots with a real flower bed. Copy
+`lawn_survey.example.json` to `data/lawn_survey.json`, enter the counts, and
+build the `survey` scenario:
+
+```bash
+python bees.py build-resources --config config_home.json --scenario survey
+python bees.py build-food-deserts --config config_home.json --scenario survey --month Jun --resource nectar
+python bees.py build-food-connectivity --config config_home.json --scenario survey --month Jun --resource nectar
+python bees.py site-report --config config_home.json
+```
+
+When a survey scenario exists, the report uses it as the headline estimate and
+keeps low/high as the uncertainty band.
 
 ## Evidence fusion
 
@@ -209,3 +241,13 @@ parcel-perfect visual classification are recorded in
 The separation between landscape ingestion, the seasonal resource cube, and
 fixed-hive/pollinator simulations is documented in
 [`MODEL_ARCHITECTURE.md`](MODEL_ARCHITECTURE.md).
+
+## Tests
+
+Quick bookkeeping checks (scenario mixtures, the walk-survey conversion, and the
+foraging kernel) need no downloaded data:
+
+```bash
+python -m pip install pytest
+python -m pytest -q tests
+```

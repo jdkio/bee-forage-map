@@ -7,6 +7,7 @@
     "lawn_weed_free": {"nectar": [0, 0, 0, 0.01, 0.02, 0.01, 0.01, 0.01, 0.01, 0, 0, 0], "pollen": [0, 0, 0, 0.01, 0.02, 0.01, 0.01, 0.01, 0.01, 0, 0, 0], "night_fraction": 0.01},
     "lawn_slightly_weedy": {"nectar": [0, 0, 0.03, 0.16, 0.15, 0.1, 0.13, 0.16, 0.12, 0.04, 0, 0], "pollen": [0, 0, 0.04, 0.18, 0.15, 0.09, 0.11, 0.12, 0.09, 0.03, 0, 0], "night_fraction": 0.02},
     "lawn_very_weedy": {"nectar": [0, 0, 0.07, 0.38, 0.35, 0.24, 0.32, 0.38, 0.28, 0.11, 0, 0], "pollen": [0, 0, 0.1, 0.42, 0.35, 0.22, 0.27, 0.3, 0.21, 0.07, 0, 0], "night_fraction": 0.04},
+    "pollinator_garden": {"nectar": [0, 0, 0.25, 0.5, 0.6, 0.7, 0.8, 0.85, 0.85, 0.6, 0.1, 0], "pollen": [0, 0, 0.3, 0.55, 0.6, 0.7, 0.75, 0.8, 0.8, 0.55, 0.08, 0], "night_fraction": 0.08, "note": "A bed planted for season-long bloom: early bulbs and willow-type shrubs, spring natives, summer mints/coneflowers, and late asters/goldenrod. Used only for 'what would help' estimates."},
     "garden_typical": {"nectar": [0, 0, 0.03, 0.22, 0.42, 0.58, 0.7, 0.72, 0.58, 0.3, 0.04, 0], "pollen": [0, 0, 0.04, 0.25, 0.46, 0.6, 0.68, 0.66, 0.5, 0.24, 0.03, 0], "night_fraction": 0.08},
     "deciduous_tree": {"nectar": [0, 0, 0.1, 0.62, 0.72, 0.2, 0.05, 0.03, 0.02, 0, 0, 0], "pollen": [0, 0, 0.18, 0.76, 0.8, 0.22, 0.04, 0.02, 0.01, 0, 0, 0], "night_fraction": 0.02},
     "urban_tree": {"nectar": [0, 0, 0.12, 0.55, 0.6, 0.3, 0.12, 0.03, 0.02, 0, 0, 0], "pollen": [0, 0, 0.22, 0.65, 0.6, 0.25, 0.08, 0.02, 0.01, 0, 0, 0], "night_fraction": 0.03, "note": "Street/yard canopy: maples (Mar-Apr), ornamental cherry/crabapple/redbud (Apr-May), black locust, honeylocust, catalpa and linden (late May-Jul). Provisional shape, not measured."},
@@ -86,6 +87,20 @@
   "commercial_lawn": {
     "description": "Turf in medium/high-intensity development (commercial, industrial, apartment grounds) is usually contractor-mowed and treated, and landscape beds are mostly mulch and shrubs, so 'lawn_commercial' uses this fixed mix in every scenario.",
     "lawn_mix": {"lawn_weed_free": 0.7, "lawn_slightly_weedy": 0.3}
+  },
+  "planting_ideas": {
+    "description": "Inputs for the site report's 'what would help' estimates.",
+    "bed_area_m2": 20,
+    "typical_lot_m2": 1000,
+    "planted_archetype": "pollinator_garden",
+    "replaced_archetype": "lawn_slightly_weedy",
+    "residential_codes": [21, 22]
+  },
+  "lawn_survey": {
+    "description": "Converts data/lawn_survey.json (a neighbourhood walk tally) into the 'survey' lawn scenario.",
+    "categories": {"no_flowers": "lawn_weed_free", "some_flowers": "lawn_slightly_weedy", "lots_of_flowers": "lawn_very_weedy"},
+    "base_bed_share": 0.5,
+    "base_bed_note": "Share of lots with a real flower bed that the base scenario's garden share is assumed to represent; a guess."
   },
   "lawn_scenarios": {
     "description": "Every truth-code 'lawn' share is split by the chosen scenario. garden_scale multiplies each developed class's garden share; the difference is taken from (or returned to) its lawn share. Low and high are deliberately wide bounds around Jeff's base memory-based guess, not survey data.",

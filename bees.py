@@ -91,17 +91,60 @@ def analysis_dir(config, kind, scenario, resource, month_name):
     return area_dir(config, kind, scenario, f"{resource}_{month_name.lower()}")
 
 
+LAWN_SURVEY_PATH = DATA / "lawn_survey.json"
+SCENARIO_CHOICES = ["low", "base", "high", "survey"]
+
+
+def survey_lawn_scenario(model, path=LAWN_SURVEY_PATH):
+    """Turn a neighbourhood walk tally into a lawn scenario.
+
+    Lawn categories map to the lawn archetypes. garden_scale compares the share
+    of lots with real flower beds with the share the base scenario implies.
+    """
+    if not path.exists():
+        raise FileNotFoundError(
+            f"No walk survey at {path}; copy lawn_survey.example.json there and fill it in"
+        )
+    survey = load_config(path)
+    lawns = survey["lawns"]
+    total = sum(lawns.values())
+    if total <= 0:
+        raise ValueError("The walk survey needs at least one lawn")
+    mapping = model["lawn_survey"]["categories"]
+    lawn_mix = {}
+    for category, count in lawns.items():
+        if category not in mapping:
+            raise ValueError(f"Unknown survey lawn category {category!r}; use {sorted(mapping)}")
+        archetype = mapping[category]
+        lawn_mix[archetype] = lawn_mix.get(archetype, 0.0) + count / total
+    lots = survey["lots_surveyed"]
+    bed_share = survey["lots_with_flower_beds"] / lots if lots else 0.0
+    garden_scale = bed_share / model["lawn_survey"]["base_bed_share"]
+    return {
+        "note": f"walk survey of {lots} lots ({survey.get('date', 'undated')})",
+        "lawn_mix": lawn_mix,
+        "garden_scale": max(garden_scale, 0.0),
+    }
+
+
+def lawn_scenario_settings(model, scenario):
+    """Settings for a named lawn scenario, including the walk-survey one."""
+    if scenario == "survey":
+        return survey_lawn_scenario(model)
+    scenarios = model["lawn_scenarios"]
+    if scenario not in scenarios or scenario in ("description", "default"):
+        choices = [name for name in scenarios if name not in ("description", "default")]
+        raise ValueError(f"Unknown lawn scenario {scenario!r}; choose from {choices + ['survey']}")
+    return scenarios[scenario]
+
+
 def scenario_mixtures(model, scenario):
     """Expand each truth code's generic 'lawn' share using a lawn scenario.
 
     The scenario's garden_scale multiplies the garden share, and the change in
     area is taken from or returned to the lawn share so mixtures still sum to 1.
     """
-    scenarios = model["lawn_scenarios"]
-    if scenario not in scenarios or scenario in ("description", "default"):
-        choices = [name for name in scenarios if name not in ("description", "default")]
-        raise ValueError(f"Unknown lawn scenario {scenario!r}; choose from {choices}")
-    settings = scenarios[scenario]
+    settings = lawn_scenario_settings(model, scenario)
     lawn_mix = settings["lawn_mix"]
     if not np.isclose(sum(lawn_mix.values()), 1, atol=1e-5):
         raise ValueError(f"Lawn scenario {scenario!r} lawn_mix must sum to 1")
@@ -970,7 +1013,7 @@ def build_resource_preview(config, scenario="base"):
         "model": model_path.name,
         "lawn_scenario": scenario,
         "method": method,
-        "lawn_scenario_settings": model["lawn_scenarios"][scenario],
+        "lawn_scenario_settings": lawn_scenario_settings(model, scenario),
         "expanded_truth_code_mixtures": mixtures,
         "dataset_id": config.get("dataset_id", "main"),
         "grid_cell_area_m2": cell_area,
@@ -1500,7 +1543,175 @@ def month_span(names, months):
     return ", ".join(runs)
 
 
-def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun",
+def site_kernel(study_mask, row, col, distance_m, cell_m):
+    """Normalized exponential foraging kernel centred on one cell."""
+    yy, xx = np.indices(study_mask.shape)
+    distance = np.hypot(yy - row, xx - col) * cell_m
+    kernel = np.where(study_mask & (distance <= 4 * distance_m), np.exp(-distance / distance_m), 0.0)
+    return kernel / kernel.sum()
+
+
+def planting_impact(model, study_mask, base_cover, row, col, cell_m, distance_m, baseline):
+    """Food reachable from the site if pollinator beds replace some lawn.
+
+    baseline: {"nectar": [12], "pollen": [12]} at the site for one bee group.
+    Returns {option label: limiting-food list (12 months)}.
+    """
+    ideas = model["planting_ideas"]
+    kernel = site_kernel(study_mask, row, col, distance_m, cell_m)
+    cell_area = cell_m * cell_m
+    planted = model["archetypes"][ideas["planted_archetype"]]
+    replaced = model["archetypes"][ideas["replaced_archetype"]]
+    gain = {channel: np.asarray(planted[channel], float) - np.asarray(replaced[channel], float)
+            for channel in ("nectar", "pollen")}
+    residential = np.isin(base_cover, ideas["residential_codes"]) & study_mask
+    nearby_weight = float(kernel[residential].sum())
+    bed = ideas["bed_area_m2"]
+    lot = ideas["typical_lot_m2"]
+    options = {
+        f"one {bed:g} m² bed in your yard": kernel[row, col] * bed / cell_area,
+        f"1 in 10 nearby yards add a {bed:g} m² bed": nearby_weight * 0.1 * bed / lot,
+        f"every nearby yard adds a {bed:g} m² bed": nearby_weight * 1.0 * bed / lot,
+    }
+    results = {}
+    for label, weight in options.items():
+        nectar = np.asarray(baseline["nectar"]) + weight * gain["nectar"]
+        pollen = np.asarray(baseline["pollen"]) + weight * gain["pollen"]
+        results[label] = np.minimum(nectar, pollen).tolist()
+    return results
+
+
+def assumption_sensitivity(config, model, scenario, study_mask, row, col, cell_m, groups,
+                           months_of_interest):
+    """Re-run the home estimate while varying one assumption at a time.
+
+    Returns {assumption: {"low": {month: multiple}, "high": {...}, "labels": (lo, hi)}}
+    plus the baseline, all as multiples of the desert line for the smallest bee group.
+    """
+    import copy
+
+    line = model["food_desert_model"]["desert_access_maximum"]
+    month_index = [model["months"].index(m) for m in months_of_interest]
+    with rasterio.open(truth_path(config, "cover.tif")) as source:
+        cover = source.read(1)
+    paths = [truth_path(config, name) for name in
+             ("base_cover.tif", "impervious_fraction.tif", "canopy_fraction.tif")]
+    if not all(path.exists() for path in paths):
+        return None
+    small_name, small_m = groups[0]
+
+    def estimate(variant_model, variant_scenario=scenario, distance_m=small_m):
+        mixtures = scenario_mixtures(variant_model, variant_scenario)
+        cube = measured_fraction_cube(
+            variant_model, mixtures, variant_model["measured_fraction_model"], cover,
+            *paths, ["nectar", "pollen", "night_nectar"], 12,
+        )
+        kernel = site_kernel(study_mask, row, col, distance_m, cell_m)
+        nectar = (cube[0] * kernel).sum(axis=(1, 2))
+        pollen = (cube[1] * kernel).sum(axis=(1, 2))
+        limiting = np.minimum(nectar, pollen)
+        return {months_of_interest[i]: float(limiting[m] / line) for i, m in enumerate(month_index)}
+
+    def scaled(archetype, factor):
+        variant = copy.deepcopy(model)
+        for channel in ("nectar", "pollen"):
+            variant["archetypes"][archetype][channel] = [
+                v * factor for v in variant["archetypes"][archetype][channel]
+            ]
+        return variant
+
+    def with_setting(key, value):
+        variant = copy.deepcopy(model)
+        variant["measured_fraction_model"][key] = value
+        return variant
+
+    baseline = estimate(model)
+    tests = {
+        "How lawns are kept (low vs high scenario)": (
+            estimate(model, "low"), estimate(model, "high"), ("tidy", "weedy")),
+        "Flowers on slightly weedy lawns (±40%)": (
+            estimate(scaled("lawn_slightly_weedy", 0.6)), estimate(scaled("lawn_slightly_weedy", 1.4)),
+            ("−40%", "+40%")),
+        "Flowers in garden beds (±40%)": (
+            estimate(scaled("garden_typical", 0.6)), estimate(scaled("garden_typical", 1.4)),
+            ("−40%", "+40%")),
+        "Flowers on street/yard trees (±40%)": (
+            estimate(scaled("urban_tree", 0.6)), estimate(scaled("urban_tree", 1.4)), ("−40%", "+40%")),
+        "Shade under trees (none vs total)": (
+            estimate(with_setting("canopy_shading_of_ground", 1.0)),
+            estimate(with_setting("canopy_shading_of_ground", 0.0)), ("total", "none")),
+        f"{small_name.capitalize()} range (150 vs 400 m)": (
+            estimate(model, distance_m=150), estimate(model, distance_m=400), ("150 m", "400 m")),
+    }
+    results = {}
+    for name, (low, high, labels) in tests.items():
+        results[name] = {"low": low, "high": high, "labels": labels}
+    return {"group": small_name, "scenario": scenario, "baseline": baseline, "tests": results}
+
+
+def plot_planting_and_sensitivity(path, months, line, groups, primary, food_primary, planting,
+                                  sensitivity):
+    """Two-panel figure: 'what would help' and 'which assumption matters most'."""
+    panels = 2 if sensitivity else 1
+    fig, axes = plt.subplots(1, panels, figsize=(8.5 * panels, 6.2),
+                             gridspec_kw={"width_ratios": [1.1, 1][:panels]})
+    axes = np.atleast_1d(axes)
+    ax = axes[0]
+    season = list(range(months.index("Mar"), months.index("Oct") + 1))
+    x = np.arange(len(season))
+    small_name, small_m = groups[0]
+    base_values = np.asarray(food_primary[small_name]["limiting"])[season] / line
+    ax.plot(x, base_values, color="#555555", lw=2.6, marker="o", label=f"today ({primary} scenario)")
+    styles = ["#a6dba0", "#5aae61", "#1b7837"]
+    for (label, values), color in zip(planting.items(), styles):
+        ax.plot(x, np.asarray(values)[season] / line, color=color, lw=2, marker="o", ms=4, label=label)
+    ax.axhspan(0, 1, color="#d6604d", alpha=0.10)
+    ax.axhline(1, color="#b2182b", lw=1.2)
+    ax.set_xticks(x, [months[m] for m in season])
+    ax.set_ylim(bottom=0)
+    ax.set_ylabel(f"food reachable by {small_name}\n(× food-desert line)")
+    ax.set_title("What would help? Replacing a little lawn with\n"
+                 "a season-long pollinator bed (early bulbs → late asters)", fontsize=12)
+    ax.grid(alpha=0.25)
+    ax.legend(fontsize=9, loc="upper right")
+    if sensitivity:
+        ax = axes[1]
+        tests = sensitivity["tests"]
+        names = list(tests)
+        focus = list(sensitivity["baseline"])
+        order = sorted(names, key=lambda n: max(abs(tests[n]["high"][m] - tests[n]["low"][m])
+                                               for m in focus))
+        y = np.arange(len(order))
+        colors = {focus[0]: "#2166ac", focus[-1]: "#b35806"}
+        height = 0.36
+        for offset, month in zip([-height / 2, height / 2], focus):
+            base = sensitivity["baseline"][month]
+            for index, name in enumerate(order):
+                low = tests[name]["low"][month]
+                high = tests[name]["high"][month]
+                ax.barh(index + offset, high - low, left=min(low, high), height=height,
+                        color=colors.get(month, "#888888"), alpha=0.85,
+                        label=month if index == 0 else None)
+            ax.axvline(base, color=colors.get(month, "#888888"), ls=":", lw=1.2)
+        for index, name in enumerate(order):
+            low_label, high_label = tests[name]["labels"]
+            ax.annotate(f"{low_label} ↔ {high_label}", (1.0, index), xycoords=("axes fraction", "data"),
+                        xytext=(4, 0), textcoords="offset points", va="center", fontsize=8,
+                        color="#444444")
+        ax.axvline(1, color="#b2182b", lw=1.2)
+        ax.set_yticks(y, order, fontsize=9)
+        ax.set_xlabel(f"{sensitivity['group']} food at home (× food-desert line)")
+        ax.set_title("Which assumption matters most?\n"
+                     "bar = range when one guess is changed (dotted = current estimate)", fontsize=12)
+        ax.set_xlim(left=0)
+        ax.legend(title="month", fontsize=9, loc="lower right")
+        ax.grid(axis="x", alpha=0.25)
+    fig.tight_layout()
+    fig.savefig(path, dpi=125, bbox_inches="tight")
+    plt.close(fig)
+
+
+def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_month="Jun",
                       map_resource="nectar"):
     """Plain-language food and barrier summary around the study-area centre.
 
@@ -1573,7 +1784,9 @@ def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun"
     season = list(range(months.index("Mar"), months.index("Oct") + 1))
     low_s = "low" if "low" in available else available[0]
     high_s = "high" if "high" in available else available[-1]
-    base_s = "base" if "base" in available else available[len(available) // 2]
+    # The headline estimate: the walk survey when one has been built, else base.
+    base_s = ("survey" if "survey" in available
+              else "base" if "base" in available else available[len(available) // 2])
     # Months when even the best scenario's area-wide average is below the line:
     # scarcity is the season itself, not this neighbourhood.
     season_edge = [m for m in season if area_limiting[high_s][m] < line]
@@ -1699,7 +1912,7 @@ def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun"
 
     # --- Figure 2: where the food is, for small bees, in each scenario.
     small_name, small_m = groups[0]
-    map_scenarios = [s for s in ("low", "base", "high") if s in available]
+    map_scenarios = [s for s in dict.fromkeys((low_s, base_s, high_s)) if s in available]
     levels = np.array([0, 0.5, 1, 1.5, 2, 3, 100]) * line
     level_colors = ["#b2182b", "#f4a582", "#d9f0d3", "#a6dba0", "#5aae61", "#1b7837"]
     level_labels = ["< ½×  severe desert", "½–1×  food desert", "1–1.5×  thin", "1.5–2×  fair",
@@ -1734,7 +1947,8 @@ def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun"
         ax.set_xlim(0, cover.shape[1])
         ax.set_ylim(cover.shape[0], 0)
         ax.set_axis_off()
-        ax.set_title(f"{scenario.capitalize()} lawn/garden scenario", fontsize=13)
+        title = "Walk-survey" if scenario == "survey" else scenario.capitalize()
+        ax.set_title(f"{title} lawn/garden scenario", fontsize=13)
     handles = [plt.Rectangle((0, 0), 1, 1, color=color) for color in level_colors]
     handles += [plt.Line2D([], [], color="#3f007d", lw=1.2),
                 plt.Line2D([], [], color="#222222", lw=1.5),
@@ -1752,6 +1966,17 @@ def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun"
     map_path = report_dir / "food_map.png"
     fig.savefig(map_path, dpi=120)
     plt.close(fig)
+
+    # --- Figure 3: what would help, and which assumption matters most.
+    small_name, small_m = groups[0]
+    planting = planting_impact(model, study_mask, land, row, col, cell_m, small_m,
+                               food[base_s][small_name])
+    focus_months = ["Jul", "Sep"]
+    sensitivity = assumption_sensitivity(config, model, base_s, study_mask, row, col, cell_m,
+                                         groups, focus_months)
+    help_path = report_dir / "what_would_help.png"
+    plot_planting_and_sensitivity(help_path, months, line, groups, base_s, food[base_s],
+                                  planting, sensitivity)
 
     # --- Plain-language markdown.
     lines = [
@@ -1803,6 +2028,42 @@ def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun"
         "",
         "![Food map](food_map.png)",
         "",
+        "## What would help",
+        "",
+        f"Estimated {small_name} food at home ({base_s} scenario) if a season-long pollinator bed "
+        "(early bulbs through late asters) replaces some lawn:",
+        "",
+        "| Option | " + " | ".join(months[m] for m in season) + " |",
+        "|---|" + "---|" * len(season),
+        "| today | " + " | ".join(f"{food[base_s][small_name]['limiting'][m] / line:.2f}×"
+                                  for m in season) + " |",
+    ] + [
+        f"| {label} | " + " | ".join(f"{values[m] / line:.2f}×" for m in season) + " |"
+        for label, values in planting.items()
+    ] + [
+        "",
+        "A single bed matters most to the bees nesting right beside it, but it barely moves the "
+        "neighbourhood average: averages shift when many yards change together.",
+        "",
+    ]
+    if sensitivity:
+        ranked = sorted(
+            sensitivity["tests"].items(),
+            key=lambda item: -max(abs(item[1]["high"][m] - item[1]["low"][m]) for m in focus_months),
+        )
+        top_name, top = ranked[0]
+        second_name, _ = ranked[1]
+        lines += [
+            "**Which assumption matters most:** "
+            f"{top_name.lower()} moves the {'/'.join(focus_months)} estimate the most "
+            f"({', '.join(f'{m}: {top['low'][m]:.1f}–{top['high'][m]:.1f}×' for m in focus_months)}), "
+            f"followed by {second_name.lower()}. A neighbourhood walk survey "
+            "(see `lawn_survey.example.json`) is the cheapest way to narrow the first.",
+            "",
+        ]
+    lines += [
+        "![What would help](what_would_help.png)",
+        "",
         "## How to read this",
         "",
         f"- **Food-desert line:** food within a bee's typical range averages below {line:g} "
@@ -1810,7 +2071,8 @@ def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun"
         "Multiples like 2.0× mean twice that.",
         "- **Typical ranges** use an exponential distance decay (Lonsdorf et al. 2009 / InVEST): "
         "nearby flowers count most. Bees can fly farther, at a cost.",
-        "- **Scenarios:** *low* = tidy treated lawns, few gardens; *base* = Jeff's original guess; "
+        "- **Scenarios:** *survey* (if present) = your neighbourhood walk tally; "
+        "*low* = tidy treated lawns, few gardens; *base* = Jeff's original guess; "
         "*high* = clover/dandelion-friendly lawns and more beds.",
         "- **Concentrated patches** are connected areas of at least "
         f"{settings['flowering_cell_minimum']:g} per m² holding at least "
@@ -1842,12 +2104,16 @@ def build_site_report(config, scenarios=("low", "base", "high"), map_month="Jun"
         "food_reachable": food,
         "calendar_months": [months[m] for m in season],
         "calendar_status": status,
+        "headline_scenario": base_s,
+        "planting_ideas": planting,
+        "sensitivity": sensitivity,
         "patches": {s: {n: {f"{g:g}": v for g, v in nets.items()} for n, nets in d.items()}
                     for s, d in patches.items()},
     }
     (report_dir / "site_report.json").write_text(json.dumps(info, indent=2) + "\n")
     print(f"Saved {calendar_path}")
     print(f"Saved {map_path}")
+    print(f"Saved {help_path}")
     print(f"Saved {report_path}")
 
 
@@ -2328,8 +2594,9 @@ def main():
         help="Resource channel for food-desert maps (default: nectar)",
     )
     parser.add_argument(
-        "--scenario", choices=["low", "base", "high"], default="base",
-        help="Lawn/garden scenario from resource_model.json (default: base)",
+        "--scenario", choices=SCENARIO_CHOICES, default="base",
+        help="Lawn/garden scenario from resource_model.json, or 'survey' from "
+             "data/lawn_survey.json (default: base)",
     )
     args = parser.parse_args()
     config = load_config(args.config)

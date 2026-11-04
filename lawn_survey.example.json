@@ -1,0 +1,11 @@
+{
+  "date": "YYYY-MM-DD",
+  "lots_surveyed": 40,
+  "lawns": {
+    "no_flowers": 12,
+    "some_flowers": 20,
+    "lots_of_flowers": 8
+  },
+  "lots_with_flower_beds": 15,
+  "notes": "Walk a loop of nearby streets in late spring or summer. For each front yard: is the lawn uniform turf (no_flowers), has scattered clover/dandelions/violets (some_flowers), or is visibly flowering across much of it (lots_of_flowers)? Also count lots with a real flower bed (not just mulch and shrubs). Copy to data/lawn_survey.json and replace the example counts."
+}
