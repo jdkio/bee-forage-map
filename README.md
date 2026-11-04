@@ -95,20 +95,33 @@ map panels, an aggregate annual curve, and metadata containing the model status
 and band order. These scores are scenario assumptions for validation and model
 development, not field measurements.
 
-`build-food-deserts` makes a deliberately lightweight, relative accessibility
-product for one month and resource channel. It Gaussian-smooths the resource
-map at the editable travel scales in `resource_model.json`, outlines the lowest
-accessibility percentile, and calculates distance to progressively larger
-connected resource patches. These are map-relative food deserts, not colony
-survival predictions. The default lawn mixture is an explicit personal-memory
-guess: one-third manicured, 17/30 slightly weedy, and one-tenth very weedy.
-The combined GeoTIFF is an analytical stack whose bands use different units;
+Developed land is dominated by lawns and gardens, the least-known part of the
+model, so `--scenario low|base|high` (default `base`) selects one of the lawn
+scenarios in `resource_model.json`. Each developed class has a single `lawn`
+share that the scenario splits into weed-free, slightly weedy, and very weedy
+lawn; `garden_scale` also shifts area between lawn and garden. `base` is the
+original personal-memory guess (one-third manicured, 17/30 slightly weedy,
+one-tenth very weedy) and keeps the original file names; `low` and `high` add
+`_low`/`_high` to every resource, desert, and connectivity output. Pass the
+same `--scenario` to all three commands. Compare scenarios before trusting any
+answer about residential areas.
+
+`build-food-deserts` makes a deliberately lightweight accessibility product for
+one month and resource channel. It Gaussian-smooths the resource map at the
+editable travel scales in `resource_model.json` and marks a food desert where
+accessible food falls below the fixed `desert_access_maximum`. It also
+calculates distance to food patches of increasing size. A patch is connected
+cells at or above the fixed `flowering_cell_minimum`, and its size is a
+full-strength bloom equivalent in m². Because the thresholds are fixed instead
+of percentiles, maps can be compared between months and scenarios, and a
+better landscape really does show fewer deserts. They remain relative
+visualization levels, not colony-survival predictions. The combined GeoTIFF is an analytical stack whose bands use different units;
 generic image viewers may show it as blank. The command also writes each layer
 as a full-resolution colored PNG for ordinary viewing and as a single-band
 GeoTIFF for GIS use in a neighboring `_layers` directory.
 
-`build-food-connectivity` treats the larger flowering patches as food islands
-and joins them when the empty gap between their edges is below a configurable
+`build-food-connectivity` treats flowering patches of at least
+`connectivity_patch_minimum_bloom_m2` as food islands and joins them when the empty gap between their edges is below a configurable
 distance. Its map ladder shows how many separate food neighborhoods remain as
 the allowed crossing gap grows. A deliberately loose bridge layer marks empty
 cells lying near at least two otherwise separate networks. This is exploratory

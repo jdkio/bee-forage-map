@@ -68,6 +68,64 @@ def truth_path(config, name):
     return OUTPUTS / f"{dataset_prefix(config)}truth_{name}"
 
 
+def scenario_suffix(scenario):
+    """Base keeps the original file names; other lawn scenarios get a suffix."""
+    return "" if scenario == "base" else f"_{scenario}"
+
+
+def scenario_mixtures(model, scenario):
+    """Expand each truth code's generic 'lawn' share using a lawn scenario.
+
+    The scenario's garden_scale multiplies the garden share, and the change in
+    area is taken from or returned to the lawn share so mixtures still sum to 1.
+    """
+    scenarios = model["lawn_scenarios"]
+    if scenario not in scenarios or scenario in ("description", "default"):
+        choices = [name for name in scenarios if name not in ("description", "default")]
+        raise ValueError(f"Unknown lawn scenario {scenario!r}; choose from {choices}")
+    settings = scenarios[scenario]
+    lawn_mix = settings["lawn_mix"]
+    if not np.isclose(sum(lawn_mix.values()), 1, atol=1e-5):
+        raise ValueError(f"Lawn scenario {scenario!r} lawn_mix must sum to 1")
+    expanded = {}
+    for code, mixture in model["truth_code_mixtures"].items():
+        mixture = dict(mixture)
+        lawn = mixture.pop("lawn", 0.0)
+        if lawn and "garden_typical" in mixture:
+            garden = mixture["garden_typical"]
+            new_garden = min(garden * settings["garden_scale"], garden + lawn)
+            lawn -= new_garden - garden
+            mixture["garden_typical"] = new_garden
+        for archetype_name, share in lawn_mix.items():
+            if lawn:
+                mixture[archetype_name] = mixture.get(archetype_name, 0.0) + lawn * share
+        expanded[code] = mixture
+    return expanded
+
+
+def read_resource_band(config, resource, month_name, scenario):
+    """Read one month/channel from a scenario's resource cube plus the study mask."""
+    model = load_config(ROOT / "resource_model.json")
+    months = model["months"]
+    channels = ["nectar", "pollen", "night_nectar"]
+    if month_name not in months:
+        raise ValueError(f"Unknown month {month_name!r}; choose from {months}")
+    if resource not in channels:
+        raise ValueError(f"Unknown resource {resource!r}; choose from {channels}")
+    cube_path = truth_path(config, f"resource_cube{scenario_suffix(scenario)}.tif")
+    if not cube_path.exists():
+        raise FileNotFoundError(f"Run build-resources --scenario {scenario} first")
+    band = channels.index(resource) * len(months) + months.index(month_name) + 1
+    with rasterio.open(cube_path) as source:
+        food = source.read(band).astype(np.float32)
+        profile = source.profile.copy()
+        bounds = source.bounds
+        transform = source.transform
+    with rasterio.open(truth_path(config, "cover.tif")) as source:
+        study_mask = source.read(1) != 0
+    return model, cube_path, food, profile, bounds, transform, study_mask
+
+
 def save_colored_layer_png(path, values, valid_mask, cmap="viridis", categorical=False):
     """Save a full-resolution analysis layer as an ordinary transparent PNG."""
     rgba = np.zeros((*values.shape, 4), dtype=np.float32)
@@ -637,7 +695,7 @@ def make_truth_preview(config):
     print(f"Saved {output}")
 
 
-def build_resource_preview(config):
+def build_resource_preview(config, scenario="base"):
     """Apply provisional archetype curves and plot seasonal resource capacity."""
     cover_path = truth_path(config, "cover.tif")
     if not cover_path.exists():
@@ -646,11 +704,13 @@ def build_resource_preview(config):
     model = load_config(model_path)
     months = model["months"]
     channels = ["nectar", "pollen", "night_nectar"]
+    suffix = scenario_suffix(scenario)
     for name, archetype in model["archetypes"].items():
         for resource in ["nectar", "pollen"]:
             if len(archetype[resource]) != len(months):
                 raise ValueError(f"{name}.{resource} must have one value per month")
-    for code, mixture in model["truth_code_mixtures"].items():
+    mixtures = scenario_mixtures(model, scenario)
+    for code, mixture in mixtures.items():
         unknown = set(mixture) - set(model["archetypes"])
         if unknown:
             raise ValueError(f"Truth code {code} uses unknown archetypes: {sorted(unknown)}")
@@ -664,7 +724,7 @@ def build_resource_preview(config):
 
     cube = np.zeros((len(channels), len(months), *cover.shape), dtype=np.float32)
     curve_by_code = {}
-    for code_text, mixture in model["truth_code_mixtures"].items():
+    for code_text, mixture in mixtures.items():
         code = int(code_text)
         curves = {channel: np.zeros(len(months), dtype=np.float32) for channel in channels}
         for archetype_name, fraction in mixture.items():
@@ -680,7 +740,7 @@ def build_resource_preview(config):
             cube[channel_index][:, mask_values] = curves[channel][:, None]
 
     OUTPUTS.mkdir(exist_ok=True)
-    cube_path = truth_path(config, "resource_cube.tif")
+    cube_path = truth_path(config, f"resource_cube{suffix}.tif")
     cube_profile = profile.copy()
     cube_profile.update(
         count=len(channels) * len(months), dtype="float32", nodata=0,
@@ -714,10 +774,10 @@ def build_resource_preview(config):
             axes[row, column].set_axis_off()
             fig.colorbar(image, ax=axes[row, column], fraction=0.035, pad=0.01)
     fig.suptitle(
-        "Provisional seasonal floral-resource capacity\n"
+        f"Provisional seasonal floral-resource capacity — {scenario} lawn scenario\n"
         "Relative per-m² scores from editable archetype assumptions; not field measurements"
     )
-    seasonal_path = truth_path(config, "resource_seasons_preview.png")
+    seasonal_path = truth_path(config, f"resource_seasons_preview{suffix}.png")
     fig.savefig(seasonal_path, dpi=160, bbox_inches="tight")
     plt.close(fig)
 
@@ -730,7 +790,7 @@ def build_resource_preview(config):
     axes[0].fill_between(months, totals[0], alpha=0.12)
     axes[0].fill_between(months, totals[1], alpha=0.12)
     axes[0].set_ylabel("Relative capacity × mapped area")
-    axes[0].set_title("Study-area resource calendar — provisional base scenario")
+    axes[0].set_title(f"Study-area resource calendar — provisional {scenario} lawn scenario")
     axes[0].grid(alpha=0.25)
     axes[0].legend()
     axes[1].plot(
@@ -741,13 +801,16 @@ def build_resource_preview(config):
     axes[1].set_ylabel("Night capacity")
     axes[1].grid(alpha=0.25)
     axes[1].legend()
-    curve_path = truth_path(config, "resource_annual_curve.png")
+    curve_path = truth_path(config, f"resource_annual_curve{suffix}.png")
     fig.savefig(curve_path, dpi=180, bbox_inches="tight")
     plt.close(fig)
 
     summary = {
         "status": model["status"],
         "model": model_path.name,
+        "lawn_scenario": scenario,
+        "lawn_scenario_settings": model["lawn_scenarios"][scenario],
+        "expanded_truth_code_mixtures": mixtures,
         "dataset_id": config.get("dataset_id", "main"),
         "grid_cell_area_m2": cell_area,
         "channels": channels,
@@ -763,7 +826,7 @@ def build_resource_preview(config):
             if code != 0 and int(code) not in curve_by_code
         ),
     }
-    summary_path = truth_path(config, "resource_info.json")
+    summary_path = truth_path(config, f"resource_info{suffix}.json")
     summary_path.write_text(json.dumps(summary, indent=2) + "\n")
     print(f"Saved {cube_path}")
     print(f"Saved {seasonal_path}")
@@ -771,39 +834,25 @@ def build_resource_preview(config):
     print(f"Saved {summary_path}")
 
 
-def build_food_deserts(config, month_name, resource):
-    """Make relative food-access and multiscale nearest-patch maps."""
-    model = load_config(ROOT / "resource_model.json")
+def build_food_deserts(config, month_name, resource, scenario="base"):
+    """Make fixed-threshold food-access and multiscale nearest-patch maps."""
+    model, cube_path, food, profile, bounds, transform, study_mask = read_resource_band(
+        config, resource, month_name, scenario
+    )
     settings = model["food_desert_model"]
-    months = model["months"]
-    channels = ["nectar", "pollen", "night_nectar"]
-    if month_name not in months:
-        raise ValueError(f"Unknown month {month_name!r}; choose from {months}")
-    if resource not in channels:
-        raise ValueError(f"Unknown resource {resource!r}; choose from {channels}")
-
-    cube_path = truth_path(config, "resource_cube.tif")
-    if not cube_path.exists():
-        raise FileNotFoundError("Run build-resources first")
-    band = channels.index(resource) * len(months) + months.index(month_name) + 1
-    with rasterio.open(cube_path) as source:
-        food = source.read(band).astype(np.float32)
-        profile = source.profile.copy()
-        bounds = source.bounds
-        transform = source.transform
-    with rasterio.open(truth_path(config, "cover.tif")) as source:
-        study_mask = source.read(1) != 0
+    stem = f"food_deserts_{resource}_{month_name.lower()}{scenario_suffix(scenario)}"
 
     cell_m = float(np.sqrt(abs(transform.a * transform.e)))
-    positive = food[study_mask & (food > 0)]
-    if positive.size == 0:
+    cell_area = cell_m * cell_m
+    if not np.any(study_mask & (food > 0)):
         raise ValueError(f"No modeled {resource} is available in {month_name}")
 
     access_maps = []
     desert_masks = []
     access_labels = []
     mask_float = study_mask.astype(np.float32)
-    desert_percentile = settings["desert_percentile"]
+    desert_maximum = settings["desert_access_maximum"]
+    desert_shares = {}
     for range_m in settings["gaussian_ranges_m"]:
         sigma = range_m / cell_m
         weighted_food = gaussian_filter(food * mask_float, sigma=sigma, mode="constant")
@@ -812,47 +861,43 @@ def build_food_deserts(config, month_name, resource):
             weighted_food, included_weight,
             out=np.zeros_like(weighted_food), where=included_weight > 1e-8,
         )
-        cutoff = np.percentile(access[study_mask], desert_percentile)
+        desert = study_mask & (access < desert_maximum)
         access_maps.append(access.astype(np.float32))
-        desert_masks.append((study_mask & (access <= cutoff)).astype(np.float32))
+        desert_masks.append(desert.astype(np.float32))
         access_labels.append(f"accessible_food_gaussian_{range_m:g}m")
+        desert_shares[f"{range_m:g}m"] = float(desert.sum() / study_mask.sum())
 
-    flowering_cutoff = np.percentile(
-        positive, settings["flowering_cell_percentile"]
-    )
+    flowering_cutoff = settings["flowering_cell_minimum"]
     flowering = study_mask & (food >= flowering_cutoff)
     patch_ids, patch_count = label(flowering, structure=np.ones((3, 3), dtype=np.uint8))
-    patch_totals = np.bincount(patch_ids.ravel(), weights=food.ravel())[1:]
-    positive_patch_totals = patch_totals[patch_totals > 0]
-    if positive_patch_totals.size == 0:
-        raise ValueError("No flowering patches survived the cell threshold")
+    # Patch size as full-strength bloom equivalent in m².
+    patch_bloom_m2 = np.bincount(patch_ids.ravel(), weights=food.ravel())[1:] * cell_area
 
     distance_maps = []
     distance_labels = []
     patch_cutoffs = []
-    for percentile in settings["patch_resource_percentiles"]:
-        cutoff = 0 if percentile == 0 else np.percentile(positive_patch_totals, percentile)
-        keep_ids = np.flatnonzero(patch_totals >= cutoff) + 1
+    for minimum_m2 in settings["patch_minimum_bloom_m2"]:
+        keep_ids = np.flatnonzero(patch_bloom_m2 >= minimum_m2) + 1
         kept = np.isin(patch_ids, keep_ids)
-        distance = distance_transform_edt(~kept, sampling=(cell_m, cell_m)).astype(np.float32)
+        if kept.any():
+            distance = distance_transform_edt(~kept, sampling=(cell_m, cell_m)).astype(np.float32)
+        else:
+            distance = np.full(food.shape, np.nan, dtype=np.float32)
         distance[~study_mask] = -9999
         distance_maps.append(distance)
-        distance_labels.append(f"distance_to_patch_p{percentile:g}_m")
+        distance_labels.append(f"distance_to_patch_{minimum_m2:g}m2_bloom")
         patch_cutoffs.append({
-            "percentile": percentile,
-            "minimum_relative_patch_resource": float(cutoff),
+            "minimum_bloom_equivalent_m2": minimum_m2,
             "patches_retained": int(keep_ids.size),
         })
 
     layers = [food] + access_maps + desert_masks + distance_maps
     descriptions = (
         [f"raw_{resource}_{month_name}"] + access_labels
-        + [f"lowest_{desert_percentile:g}pct_{name}" for name in access_labels]
+        + [f"desert_below_{desert_maximum:g}_{name}" for name in access_labels]
         + distance_labels
     )
-    output_path = truth_path(
-        config, f"food_deserts_{resource}_{month_name.lower()}.tif"
-    )
+    output_path = truth_path(config, f"{stem}.tif")
     output_profile = profile.copy()
     output_profile.update(count=len(layers), dtype="float32", nodata=-9999, compress="deflate")
     with rasterio.open(output_path, "w", **output_profile) as destination:
@@ -865,9 +910,7 @@ def build_food_deserts(config, month_name, resource):
     # The multiband stack is convenient in GIS software but generic image
     # viewers usually cannot sensibly display layers with such different units.
     # Keep single-band GIS layers and also write ordinary full-resolution PNGs.
-    layer_directory = OUTPUTS / (
-        f"{dataset_prefix(config)}food_deserts_{resource}_{month_name.lower()}_layers"
-    )
+    layer_directory = OUTPUTS / f"{dataset_prefix(config)}{stem}_layers"
     layer_directory.mkdir(exist_ok=True)
     layer_profile = output_profile.copy()
     layer_profile.update(count=1)
@@ -880,7 +923,7 @@ def build_food_deserts(config, month_name, resource):
             destination.write(output, 1)
             destination.set_band_description(1, description)
         layer_paths.append(str(layer_path.relative_to(ROOT)))
-        if description.startswith("lowest_"):
+        if description.startswith("desert_"):
             png_values = np.where(layer_data > 0, 1.0, np.nan)
             save_colored_layer_png(
                 layer_directory / f"{description}.png", png_values, study_mask,
@@ -895,11 +938,15 @@ def build_food_deserts(config, month_name, resource):
     extent = (bounds.left, bounds.right, bounds.bottom, bounds.top)
     columns = max(len(access_maps), len(distance_maps))
     fig, axes = plt.subplots(2, columns, figsize=(4.8 * columns, 9), constrained_layout=True)
+    access_vmax = max(float(np.nanmax(np.where(study_mask, access_maps[0], np.nan))), desert_maximum * 2)
     for column, (access, range_m) in enumerate(zip(access_maps, settings["gaussian_ranges_m"])):
         display = np.where(study_mask, access, np.nan)
-        image = axes[0, column].imshow(display, extent=extent, cmap="magma", origin="upper")
+        image = axes[0, column].imshow(
+            display, extent=extent, cmap="magma", origin="upper", vmin=0, vmax=access_vmax
+        )
         axes[0, column].set_title(
-            f"{range_m:g} m accessible food\nlowest {desert_percentile:g}% outlined"
+            f"{range_m:g} m accessible food\n"
+            f"desert < {desert_maximum:g} outlined ({desert_shares[f'{range_m:g}m']:.0%} of area)"
         )
         axes[0, column].contour(
             desert_masks[column], levels=[0.5], colors="#46e6ff", linewidths=0.7,
@@ -924,7 +971,7 @@ def build_food_deserts(config, month_name, resource):
             display, extent=extent, cmap="viridis", origin="upper", vmin=0, vmax=vmax
         )
         axes[1, column].set_title(
-            f"Distance to patch ≥ p{cutoff['percentile']:g}\n"
+            f"Distance to patch ≥ {cutoff['minimum_bloom_equivalent_m2']:g} m² full bloom\n"
             f"{cutoff['patches_retained']:,} patches retained"
         )
         fig.colorbar(image, ax=axes[1, column], fraction=0.04, pad=0.01, label="km")
@@ -932,26 +979,26 @@ def build_food_deserts(config, month_name, resource):
         if ax.get_visible():
             ax.set_axis_off()
     fig.suptitle(
-        f"Relative {resource} food deserts — {month_name}\n"
-        "Toy accessibility model; percentiles describe this map, not starvation"
+        f"{resource.capitalize()} food deserts — {month_name}, {scenario} lawn scenario\n"
+        "Fixed thresholds comparable across months and scenarios; not starvation predictions"
     )
-    preview_path = truth_path(
-        config, f"food_deserts_{resource}_{month_name.lower()}_preview.png"
-    )
+    preview_path = truth_path(config, f"{stem}_preview.png")
     fig.savefig(preview_path, dpi=170, bbox_inches="tight")
     plt.close(fig)
 
     info = {
-        "status": "proof-of-principle relative food-desert model",
+        "status": "proof-of-principle fixed-threshold food-desert model",
         "month": month_name,
         "resource": resource,
+        "lawn_scenario": scenario,
         "source_cube": cube_path.name,
         "cell_size_m": cell_m,
-        "flowering_cell_cutoff_percentile": settings["flowering_cell_percentile"],
-        "flowering_cell_cutoff_value": float(flowering_cutoff),
+        "flowering_cell_minimum": flowering_cutoff,
+        "flowering_area_share": float(flowering.sum() / study_mask.sum()),
         "connected_patches": int(patch_count),
         "gaussian_ranges_m": settings["gaussian_ranges_m"],
-        "desert_percentile": desert_percentile,
+        "desert_access_maximum": desert_maximum,
+        "desert_area_share": desert_shares,
         "patch_ladder": patch_cutoffs,
         "bands": descriptions,
         "single_band_layers": layer_paths,
@@ -960,9 +1007,7 @@ def build_food_deserts(config, month_name, resource):
             for description in descriptions
         ],
     }
-    info_path = truth_path(
-        config, f"food_deserts_{resource}_{month_name.lower()}_info.json"
-    )
+    info_path = truth_path(config, f"{stem}_info.json")
     info_path.write_text(json.dumps(info, indent=2) + "\n")
     print(f"Saved {output_path}")
     print(f"Saved {len(layer_paths)} individual GeoTIFF and PNG layers under {layer_directory}")
@@ -970,39 +1015,27 @@ def build_food_deserts(config, month_name, resource):
     print(f"Saved {info_path}")
 
 
-def build_food_connectivity(config, month_name, resource):
+def build_food_connectivity(config, month_name, resource, scenario="base"):
     """Connect substantial food patches across a ladder of tolerated gaps."""
-    model = load_config(ROOT / "resource_model.json")
+    model, cube_path, food, profile, bounds, transform, study_mask = read_resource_band(
+        config, resource, month_name, scenario
+    )
     settings = model["food_desert_model"]
-    months = model["months"]
-    channels = ["nectar", "pollen", "night_nectar"]
-    if month_name not in months:
-        raise ValueError(f"Unknown month {month_name!r}; choose from {months}")
-    if resource not in channels:
-        raise ValueError(f"Unknown resource {resource!r}; choose from {channels}")
-
-    cube_path = truth_path(config, "resource_cube.tif")
-    if not cube_path.exists():
-        raise FileNotFoundError("Run build-resources first")
-    band = channels.index(resource) * len(months) + months.index(month_name) + 1
-    with rasterio.open(cube_path) as source:
-        food = source.read(band).astype(np.float32)
-        profile = source.profile.copy()
-        bounds = source.bounds
-        transform = source.transform
-    with rasterio.open(truth_path(config, "cover.tif")) as source:
-        study_mask = source.read(1) != 0
+    stem = f"food_connectivity_{resource}_{month_name.lower()}{scenario_suffix(scenario)}"
 
     cell_m = float(np.sqrt(abs(transform.a * transform.e)))
-    positive = food[study_mask & (food > 0)]
-    flowering_cutoff = np.percentile(positive, settings["flowering_cell_percentile"])
+    flowering_cutoff = settings["flowering_cell_minimum"]
     flowering = study_mask & (food >= flowering_cutoff)
     patch_ids, patch_count = label(flowering, structure=np.ones((3, 3), dtype=np.uint8))
-    patch_totals = np.bincount(patch_ids.ravel(), weights=food.ravel())[1:]
-    patch_percentile = settings["connectivity_patch_percentile"]
-    patch_cutoff = np.percentile(patch_totals[patch_totals > 0], patch_percentile)
-    keep_ids = np.flatnonzero(patch_totals >= patch_cutoff) + 1
+    patch_bloom_m2 = np.bincount(patch_ids.ravel(), weights=food.ravel())[1:] * cell_m * cell_m
+    patch_minimum_m2 = settings["connectivity_patch_minimum_bloom_m2"]
+    keep_ids = np.flatnonzero(patch_bloom_m2 >= patch_minimum_m2) + 1
     substantial = np.isin(patch_ids, keep_ids)
+    if not substantial.any():
+        raise ValueError(
+            f"No food patch reaches {patch_minimum_m2:g} m² bloom equivalent "
+            f"for {resource} in {month_name} ({scenario} scenario)"
+        )
 
     # Erosion turns broad food regions into cores and removes narrow necks.
     # The original mask remains available as corridor/context rather than being
@@ -1145,9 +1178,7 @@ def build_food_connectivity(config, month_name, resource):
     descriptions = [
         f"food_networks_gap_{gap_m:g}m" for gap_m in settings["connectivity_gaps_m"]
     ] + [f"bridge_opportunities_{bridge_base_gap:g}m_base_{bridge_radius_m:g}m_search"]
-    output_path = truth_path(
-        config, f"food_connectivity_{resource}_{month_name.lower()}.tif"
-    )
+    output_path = truth_path(config, f"{stem}.tif")
     output_profile = profile.copy()
     output_profile.update(count=len(layers), dtype="float32", nodata=-9999, compress="deflate")
     with rasterio.open(output_path, "w", **output_profile) as destination:
@@ -1157,9 +1188,7 @@ def build_food_connectivity(config, month_name, resource):
             destination.write(output, index)
             destination.set_band_description(index, description)
 
-    layer_directory = OUTPUTS / (
-        f"{dataset_prefix(config)}food_connectivity_{resource}_{month_name.lower()}_layers"
-    )
+    layer_directory = OUTPUTS / f"{dataset_prefix(config)}{stem}_layers"
     layer_directory.mkdir(exist_ok=True)
     layer_profile = output_profile.copy()
     layer_profile.update(count=1)
@@ -1230,12 +1259,10 @@ def build_food_connectivity(config, month_name, resource):
     for ax in axes.flat:
         ax.set_axis_off()
     fig.suptitle(
-        f"Food-neighborhood connectivity — {resource}, {month_name}\n"
-        f"Top {100 - patch_percentile:g}% of patches by resource; gap tolerance is exploratory"
+        f"Food-neighborhood connectivity — {resource}, {month_name}, {scenario} lawn scenario\n"
+        f"Patches ≥ {patch_minimum_m2:g} m² full-bloom equivalent; gap tolerance is exploratory"
     )
-    preview_path = truth_path(
-        config, f"food_connectivity_{resource}_{month_name.lower()}_preview.png"
-    )
+    preview_path = truth_path(config, f"{stem}_preview.png")
     fig.savefig(preview_path, dpi=170, bbox_inches="tight")
     plt.close(fig)
 
@@ -1251,7 +1278,8 @@ def build_food_connectivity(config, month_name, resource):
     )
     ax.set_axis_off()
     core_preview_path = truth_path(
-        config, f"food_core_islands_{resource}_{month_name.lower()}_preview.png"
+        config,
+        f"food_core_islands_{resource}_{month_name.lower()}{scenario_suffix(scenario)}_preview.png",
     )
     fig.savefig(core_preview_path, dpi=190, bbox_inches="tight")
     plt.close(fig)
@@ -1260,8 +1288,9 @@ def build_food_connectivity(config, month_name, resource):
         "status": "proof-of-principle food-network percolation model",
         "month": month_name,
         "resource": resource,
-        "flowering_cell_cutoff_percentile": settings["flowering_cell_percentile"],
-        "connectivity_patch_percentile": patch_percentile,
+        "lawn_scenario": scenario,
+        "flowering_cell_minimum": flowering_cutoff,
+        "connectivity_patch_minimum_bloom_m2": patch_minimum_m2,
         "source_patch_count": int(patch_count),
         "substantial_patch_count": int(keep_ids.size),
         "core_islands": {
@@ -1284,9 +1313,7 @@ def build_food_connectivity(config, month_name, resource):
             for description in descriptions
         ],
     }
-    info_path = truth_path(
-        config, f"food_connectivity_{resource}_{month_name.lower()}_info.json"
-    )
+    info_path = truth_path(config, f"{stem}_info.json")
     info_path.write_text(json.dumps(info, indent=2) + "\n")
     print(f"Saved {output_path}")
     print(f"Saved {len(layers)} individual GeoTIFF and PNG layers under {layer_directory}")
@@ -1687,6 +1714,10 @@ def main():
         "--resource", choices=["nectar", "pollen", "night_nectar"], default="nectar",
         help="Resource channel for food-desert maps (default: nectar)",
     )
+    parser.add_argument(
+        "--scenario", choices=["low", "base", "high"], default="base",
+        help="Lawn/garden scenario from resource_model.json (default: base)",
+    )
     args = parser.parse_args()
     config = load_config(args.config)
     if args.radius_miles is not None:
@@ -1716,11 +1747,11 @@ def main():
     elif args.command == "interactive-map":
         make_interactive_map(config)
     elif args.command == "build-resources":
-        build_resource_preview(config)
+        build_resource_preview(config, args.scenario)
     elif args.command == "build-food-deserts":
-        build_food_deserts(config, args.month, args.resource)
+        build_food_deserts(config, args.month, args.resource, args.scenario)
     elif args.command == "build-food-connectivity":
-        build_food_connectivity(config, args.month, args.resource)
+        build_food_connectivity(config, args.month, args.resource, args.scenario)
 
 
 if __name__ == "__main__":

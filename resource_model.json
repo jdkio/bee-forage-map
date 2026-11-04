@@ -3,30 +3,30 @@
   "months": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
   "units": "relative floral resource capacity per square metre, 0 to 1",
   "archetypes": {
-    "none": {"nectar": [0,0,0,0,0,0,0,0,0,0,0,0], "pollen": [0,0,0,0,0,0,0,0,0,0,0,0], "night_fraction": 0},
-    "lawn_weed_free": {"nectar": [0,0,0,0.01,0.02,0.01,0.01,0.01,0.01,0,0,0], "pollen": [0,0,0,0.01,0.02,0.01,0.01,0.01,0.01,0,0,0], "night_fraction": 0.01},
-    "lawn_slightly_weedy": {"nectar": [0,0,0.03,0.16,0.15,0.10,0.13,0.16,0.12,0.04,0,0], "pollen": [0,0,0.04,0.18,0.15,0.09,0.11,0.12,0.09,0.03,0,0], "night_fraction": 0.02},
-    "lawn_very_weedy": {"nectar": [0,0,0.07,0.38,0.35,0.24,0.32,0.38,0.28,0.11,0,0], "pollen": [0,0,0.10,0.42,0.35,0.22,0.27,0.30,0.21,0.07,0,0], "night_fraction": 0.04},
-    "garden_typical": {"nectar": [0,0,0.03,0.22,0.42,0.58,0.70,0.72,0.58,0.30,0.04,0], "pollen": [0,0,0.04,0.25,0.46,0.60,0.68,0.66,0.50,0.24,0.03,0], "night_fraction": 0.08},
-    "deciduous_tree": {"nectar": [0,0,0.10,0.62,0.72,0.20,0.05,0.03,0.02,0,0,0], "pollen": [0,0,0.18,0.76,0.80,0.22,0.04,0.02,0.01,0,0,0], "night_fraction": 0.02},
-    "evergreen_tree": {"nectar": [0,0,0.01,0.04,0.08,0.05,0.03,0.02,0.01,0,0,0], "pollen": [0,0,0.03,0.18,0.28,0.12,0.03,0.01,0,0,0,0], "night_fraction": 0.01},
-    "shrub": {"nectar": [0,0,0.04,0.30,0.48,0.48,0.40,0.34,0.22,0.08,0,0], "pollen": [0,0,0.06,0.34,0.52,0.46,0.34,0.28,0.18,0.05,0,0], "night_fraction": 0.06},
-    "grassland": {"nectar": [0,0,0.02,0.12,0.34,0.58,0.72,0.76,0.62,0.30,0.02,0], "pollen": [0,0,0.03,0.15,0.38,0.62,0.74,0.70,0.52,0.22,0.02,0], "night_fraction": 0.08},
-    "pasture_hay": {"nectar": [0,0,0.02,0.10,0.28,0.44,0.36,0.38,0.28,0.10,0,0], "pollen": [0,0,0.03,0.14,0.32,0.48,0.38,0.38,0.24,0.08,0,0], "night_fraction": 0.04},
-    "wetland": {"nectar": [0,0,0.02,0.12,0.30,0.52,0.66,0.70,0.55,0.22,0.02,0], "pollen": [0,0,0.03,0.16,0.34,0.54,0.64,0.64,0.46,0.17,0.01,0], "night_fraction": 0.10},
-    "corn": {"nectar": [0,0,0,0,0,0,0,0,0,0,0,0], "pollen": [0,0,0,0,0,0.03,0.22,0.05,0,0,0,0], "night_fraction": 0},
-    "soybeans": {"nectar": [0,0,0,0,0,0.04,0.24,0.18,0.02,0,0,0], "pollen": [0,0,0,0,0,0.03,0.16,0.12,0.01,0,0,0], "night_fraction": 0.01},
-    "small_grain": {"nectar": [0,0,0,0.01,0.02,0.01,0,0,0,0,0,0], "pollen": [0,0,0.02,0.08,0.15,0.08,0,0,0,0,0,0], "night_fraction": 0},
-    "alfalfa_hay": {"nectar": [0,0,0,0.04,0.25,0.62,0.50,0.62,0.42,0.08,0,0], "pollen": [0,0,0,0.05,0.28,0.58,0.46,0.56,0.36,0.06,0,0], "night_fraction": 0.03},
-    "fallow": {"nectar": [0,0,0.02,0.12,0.36,0.62,0.72,0.68,0.52,0.20,0.01,0], "pollen": [0,0,0.03,0.15,0.40,0.64,0.70,0.62,0.44,0.15,0.01,0], "night_fraction": 0.07},
-    "watermelon": {"nectar": [0,0,0,0,0.04,0.35,0.55,0.18,0,0,0,0], "pollen": [0,0,0,0,0.05,0.38,0.58,0.16,0,0,0,0], "night_fraction": 0}
+    "none": {"nectar": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "pollen": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "night_fraction": 0},
+    "lawn_weed_free": {"nectar": [0, 0, 0, 0.01, 0.02, 0.01, 0.01, 0.01, 0.01, 0, 0, 0], "pollen": [0, 0, 0, 0.01, 0.02, 0.01, 0.01, 0.01, 0.01, 0, 0, 0], "night_fraction": 0.01},
+    "lawn_slightly_weedy": {"nectar": [0, 0, 0.03, 0.16, 0.15, 0.1, 0.13, 0.16, 0.12, 0.04, 0, 0], "pollen": [0, 0, 0.04, 0.18, 0.15, 0.09, 0.11, 0.12, 0.09, 0.03, 0, 0], "night_fraction": 0.02},
+    "lawn_very_weedy": {"nectar": [0, 0, 0.07, 0.38, 0.35, 0.24, 0.32, 0.38, 0.28, 0.11, 0, 0], "pollen": [0, 0, 0.1, 0.42, 0.35, 0.22, 0.27, 0.3, 0.21, 0.07, 0, 0], "night_fraction": 0.04},
+    "garden_typical": {"nectar": [0, 0, 0.03, 0.22, 0.42, 0.58, 0.7, 0.72, 0.58, 0.3, 0.04, 0], "pollen": [0, 0, 0.04, 0.25, 0.46, 0.6, 0.68, 0.66, 0.5, 0.24, 0.03, 0], "night_fraction": 0.08},
+    "deciduous_tree": {"nectar": [0, 0, 0.1, 0.62, 0.72, 0.2, 0.05, 0.03, 0.02, 0, 0, 0], "pollen": [0, 0, 0.18, 0.76, 0.8, 0.22, 0.04, 0.02, 0.01, 0, 0, 0], "night_fraction": 0.02},
+    "evergreen_tree": {"nectar": [0, 0, 0.01, 0.04, 0.08, 0.05, 0.03, 0.02, 0.01, 0, 0, 0], "pollen": [0, 0, 0.03, 0.18, 0.28, 0.12, 0.03, 0.01, 0, 0, 0, 0], "night_fraction": 0.01},
+    "shrub": {"nectar": [0, 0, 0.04, 0.3, 0.48, 0.48, 0.4, 0.34, 0.22, 0.08, 0, 0], "pollen": [0, 0, 0.06, 0.34, 0.52, 0.46, 0.34, 0.28, 0.18, 0.05, 0, 0], "night_fraction": 0.06},
+    "grassland": {"nectar": [0, 0, 0.02, 0.12, 0.34, 0.58, 0.72, 0.76, 0.62, 0.3, 0.02, 0], "pollen": [0, 0, 0.03, 0.15, 0.38, 0.62, 0.74, 0.7, 0.52, 0.22, 0.02, 0], "night_fraction": 0.08},
+    "pasture_hay": {"nectar": [0, 0, 0.02, 0.1, 0.28, 0.44, 0.36, 0.38, 0.28, 0.1, 0, 0], "pollen": [0, 0, 0.03, 0.14, 0.32, 0.48, 0.38, 0.38, 0.24, 0.08, 0, 0], "night_fraction": 0.04},
+    "wetland": {"nectar": [0, 0, 0.02, 0.12, 0.3, 0.52, 0.66, 0.7, 0.55, 0.22, 0.02, 0], "pollen": [0, 0, 0.03, 0.16, 0.34, 0.54, 0.64, 0.64, 0.46, 0.17, 0.01, 0], "night_fraction": 0.1},
+    "corn": {"nectar": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], "pollen": [0, 0, 0, 0, 0, 0.03, 0.22, 0.05, 0, 0, 0, 0], "night_fraction": 0},
+    "soybeans": {"nectar": [0, 0, 0, 0, 0, 0.04, 0.24, 0.18, 0.02, 0, 0, 0], "pollen": [0, 0, 0, 0, 0, 0.03, 0.16, 0.12, 0.01, 0, 0, 0], "night_fraction": 0.01},
+    "small_grain": {"nectar": [0, 0, 0, 0.01, 0.02, 0.01, 0, 0, 0, 0, 0, 0], "pollen": [0, 0, 0.02, 0.08, 0.15, 0.08, 0, 0, 0, 0, 0, 0], "night_fraction": 0},
+    "alfalfa_hay": {"nectar": [0, 0, 0, 0.04, 0.25, 0.62, 0.5, 0.62, 0.42, 0.08, 0, 0], "pollen": [0, 0, 0, 0.05, 0.28, 0.58, 0.46, 0.56, 0.36, 0.06, 0, 0], "night_fraction": 0.03},
+    "fallow": {"nectar": [0, 0, 0.02, 0.12, 0.36, 0.62, 0.72, 0.68, 0.52, 0.2, 0.01, 0], "pollen": [0, 0, 0.03, 0.15, 0.4, 0.64, 0.7, 0.62, 0.44, 0.15, 0.01, 0], "night_fraction": 0.07},
+    "watermelon": {"nectar": [0, 0, 0, 0, 0.04, 0.35, 0.55, 0.18, 0, 0, 0, 0], "pollen": [0, 0, 0, 0, 0.05, 0.38, 0.58, 0.16, 0, 0, 0, 0], "night_fraction": 0}
   },
   "truth_code_mixtures": {
     "11": {"none": 1.0},
-    "21": {"lawn_weed_free": 0.216667, "lawn_slightly_weedy": 0.368333, "lawn_very_weedy": 0.065, "garden_typical": 0.10, "deciduous_tree": 0.10, "none": 0.15},
-    "22": {"lawn_weed_free": 0.156667, "lawn_slightly_weedy": 0.266333, "lawn_very_weedy": 0.047, "garden_typical": 0.08, "deciduous_tree": 0.10, "none": 0.35},
-    "23": {"lawn_weed_free": 0.066667, "lawn_slightly_weedy": 0.113333, "lawn_very_weedy": 0.02, "garden_typical": 0.04, "deciduous_tree": 0.06, "none": 0.70},
-    "24": {"lawn_weed_free": 0.02, "lawn_slightly_weedy": 0.034, "lawn_very_weedy": 0.006, "garden_typical": 0.02, "deciduous_tree": 0.02, "none": 0.90},
+    "21": {"lawn": 0.65, "garden_typical": 0.1, "deciduous_tree": 0.1, "none": 0.15},
+    "22": {"lawn": 0.47, "garden_typical": 0.08, "deciduous_tree": 0.1, "none": 0.35},
+    "23": {"lawn": 0.2, "garden_typical": 0.04, "deciduous_tree": 0.06, "none": 0.7},
+    "24": {"lawn": 0.06, "garden_typical": 0.02, "deciduous_tree": 0.02, "none": 0.9},
     "31": {"none": 1.0},
     "41": {"deciduous_tree": 1.0},
     "42": {"evergreen_tree": 1.0},
@@ -52,23 +52,39 @@
     "301": {"none": 1.0},
     "302": {"none": 1.0}
   },
-  "lawn_guess": {
-    "description": "Jeff's proof-of-principle memory-based guess; deliberately not survey data",
-    "manicured": 0.333333,
-    "slightly_weedy": 0.566667,
-    "very_weedy": 0.1
-  },
   "food_desert_model": {
-    "description": "Relative visualization settings, not biological starvation thresholds",
+    "description": "Fixed thresholds in the same relative capacity units as the archetype curves, so maps are comparable across months and scenarios. They are visualization levels, not biological starvation thresholds.",
     "gaussian_ranges_m": [250, 500, 1500],
-    "desert_percentile": 20,
-    "flowering_cell_percentile": 50,
-    "patch_resource_percentiles": [0, 50, 75, 90],
-    "connectivity_patch_percentile": 90,
+    "flowering_cell_minimum": 0.15,
+    "flowering_cell_note": "A cell counts as a food patch at >= 0.15 per m2: about a slightly weedy lawn at its spring peak (0.16-0.18).",
+    "desert_access_maximum": 0.05,
+    "desert_note": "A location is a food desert when kernel-weighted food within the travel range averages < 0.05 per m2, roughly a third of the food-cell level.",
+    "patch_minimum_bloom_m2": [0, 500, 2500, 10000],
+    "patch_bloom_note": "Patch size as full-strength bloom equivalent: sum of cell capacity x cell area. 2500 m2 is about 0.6 acre at capacity 1.0.",
+    "connectivity_patch_minimum_bloom_m2": 2500,
     "connectivity_gaps_m": [25, 50, 100, 250],
     "core_erosion_m": 50,
     "minimum_core_area_m2": 2500,
     "bridge_base_gap_m": 50,
     "bridge_search_radius_m": 100
+  },
+  "lawn_scenarios": {
+    "description": "Every truth-code 'lawn' share is split by the chosen scenario. garden_scale multiplies each developed class's garden share; the difference is taken from (or returned to) its lawn share. Low and high are deliberately wide bounds around Jeff's base memory-based guess, not survey data.",
+    "default": "base",
+    "low": {
+      "note": "tidy, treated lawns and few gardens",
+      "lawn_mix": {"lawn_weed_free": 0.6, "lawn_slightly_weedy": 0.35, "lawn_very_weedy": 0.05},
+      "garden_scale": 0.5
+    },
+    "base": {
+      "note": "Jeff's original guess: one-third manicured, 17/30 slightly weedy, one-tenth very weedy",
+      "lawn_mix": {"lawn_weed_free": 0.333333, "lawn_slightly_weedy": 0.566667, "lawn_very_weedy": 0.1},
+      "garden_scale": 1.0
+    },
+    "high": {
+      "note": "clover/dandelion-tolerant lawns and more planted beds",
+      "lawn_mix": {"lawn_weed_free": 0.15, "lawn_slightly_weedy": 0.55, "lawn_very_weedy": 0.3},
+      "garden_scale": 1.5
+    }
   }
 }

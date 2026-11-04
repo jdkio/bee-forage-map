@@ -129,7 +129,8 @@ segmentation. Use roads/water and image-gradient strength to constrain merges.
 
 1. Add Annual NLCD fractional impervious and impervious-descriptor ingestion.
 2. Improve residential surface fractions with roads, buildings, and parcels.
-3. Add low/base/high resource scenarios without changing the landscape layer.
+3. Extend the low/base/high lawn scenarios (now implemented with `--scenario`) to
+   other uncertain archetypes, without changing the landscape layer.
 4. Add an interactive seasonal resource viewer or date slider.
 5. Implement a minimal fixed-hive simulation on the proof-of-concept cube.
 6. Compare the baseline with one or more hypothetical wildflower additions.
