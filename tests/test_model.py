@@ -68,3 +68,48 @@ def test_month_span():
     months = MODEL["months"]
     assert bees.month_span(["Jun", "Jul", "Aug", "Oct"], months) == "Jun–Aug, Oct"
     assert bees.month_span([], months) == "none"
+
+
+def test_agreement_covers_every_reported_scenario():
+    line = 1.0
+    # A walk survey below the guessed low scenario must not be hidden by low/high.
+    values = {"low": [1.2, 0.5, 2.0], "high": [1.5, 0.8, 3.0], "survey": [0.9, 0.4, 2.5]}
+    assert bees.classify_agreement(values, line) == ["depends", "desert", "enough"]
+    # Without the survey, the same months look settled.
+    del values["survey"]
+    assert bees.classify_agreement(values, line) == ["enough", "desert", "enough"]
+
+
+def _consistent_run():
+    landscape = {"run_id": "L1"}
+    resources = {"base": {"run_id": "R1", "landscape_run_id": "L1", "model_sha256": "M"}}
+    analyses = {"food_deserts/base/nectar_jun":
+                ("base", {"resource_run_id": "R1", "model_sha256": "M"})}
+    return landscape, resources, analyses
+
+
+def test_consistent_run_has_no_problems():
+    assert bees.run_consistency_problems(*_consistent_run(), "M") == []
+
+
+def test_mixed_runs_are_reported():
+    landscape, resources, analyses = _consistent_run()
+    landscape["run_id"] = "L2"                       # landscape rebuilt after resources
+    analyses["food_deserts/base/nectar_jun"][1]["resource_run_id"] = "R0"  # stale analysis
+    problems = bees.run_consistency_problems(landscape, resources, analyses, "M")
+    assert any("different landscape run" in p for p in problems)
+    assert any("older resources/base run" in p for p in problems)
+    assert bees.run_consistency_problems(*_consistent_run(), "changed")  # model edited since
+
+
+def test_outputs_without_provenance_are_rejected():
+    problems = bees.run_consistency_problems({}, {"base": None}, {}, "M")
+    assert len(problems) == 2
+
+
+def test_survey_change_is_detected():
+    landscape, resources, analyses = _consistent_run()
+    resources["survey"] = {"run_id": "S1", "landscape_run_id": "L1", "model_sha256": "M",
+                           "survey_sha256": "old"}
+    problems = bees.run_consistency_problems(landscape, resources, analyses, "M", "new")
+    assert problems == ["resources/survey was built from a different walk survey"]

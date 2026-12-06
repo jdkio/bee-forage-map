@@ -1,47 +1,128 @@
 # Fort Wayne pollinator landscape
 
-This project starts by collecting **evidence layers** about the landscape. It
-does not yet claim that a mapped grass polygon is flower-rich habitat.
+Can bees find enough flower food within flying distance, in every month? This
+project estimates that for any spot in Fort Wayne, Indiana, from open satellite
+and map data, and reports how much the answer depends on uncertain assumptions.
 
-The initial study area is a 10-mile radius around an approximate Fort Wayne
-city center. Edit `config.json` to change the center, radius, or CDL year.
+![Food calendar for Headwaters Park](portfolio/headwaters/food_calendar.png)
 
-## Setup
+**Case study:** [`portfolio/headwaters/index.html`](portfolio/headwaters/index.html)
+(open it in a browser) walks through the results for Headwaters Park downtown: what the figures show, how
+the pipeline works, and the modeling decisions behind it.
 
-On the Linux machine, use Jeff's shared Python environment:
+The model is a provisional, landscape-scale estimate. Food values are relative
+units from assumed bloom curves, not field measurements, and it has not been
+validated against bee surveys.
 
-```bash
-~/.openclaw/shared/venv/bin/python -m pip install -r requirements.txt
-```
+## Quick start: rebuild the Headwaters Park example
 
-On Windows (or anywhere else), make a project virtual environment; the
-examples below then work with `python` replaced by `.venv\Scripts\python`
-(or `.venv/bin/python`):
+Requires Python 3.12+ and about 300 MB of free disk space for source data.
 
 ```bash
 python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements.txt     # Windows: .venv\Scripts\python
 ```
 
-## Acquire data
+The examples below write `python`; use the virtual environment's interpreter.
+
+1. Download the regional rasters once (10-mile area, shared by every site):
+
+   ```bash
+   python bees.py fetch-nlcd
+   python bees.py fetch-cdl
+   python bees.py fetch-impervious
+   python bees.py fetch-canopy
+   ```
+
+2. Download the OpenStreetMap Indiana extract (about 200 MB) from
+   <https://download.geofabrik.de/north-america/us/indiana-latest.osm.pbf> and
+   save it as `data/indiana-latest.osm.pbf`.
+
+3. Build the site and its report in one step:
+
+   ```bash
+   python bees.py build-site --config config_headwaters.json
+   ```
+
+`build-site` deletes the area's previous outputs, then runs the OSM extract,
+evidence fusion, the interactive map, the low/base/high lawn scenarios (June
+nectar and July pollen analyses for each) and `site-report`. Results land in
+`outputs/headwaters/`; the report is `outputs/headwaters/report/site_report.md`.
+
+To check the bookkeeping without any downloads, run the tests:
 
 ```bash
-~/.openclaw/shared/venv/bin/python bees.py area
-~/.openclaw/shared/venv/bin/python bees.py fetch-osm
-~/.openclaw/shared/venv/bin/python bees.py extract-osm-pbf --config config_poc_east.json
-~/.openclaw/shared/venv/bin/python bees.py fetch-nlcd
-~/.openclaw/shared/venv/bin/python bees.py preview-nlcd
-~/.openclaw/shared/venv/bin/python bees.py fetch-cdl
-~/.openclaw/shared/venv/bin/python bees.py preview-cdl
-~/.openclaw/shared/venv/bin/python bees.py fetch-impervious
-~/.openclaw/shared/venv/bin/python bees.py fetch-canopy
-~/.openclaw/shared/venv/bin/python bees.py build-truth
-~/.openclaw/shared/venv/bin/python bees.py preview-truth
-~/.openclaw/shared/venv/bin/python bees.py build-resources --config config_poc_east.json
-~/.openclaw/shared/venv/bin/python bees.py build-food-deserts --config config_poc_east.json --month Jun --resource nectar
-~/.openclaw/shared/venv/bin/python bees.py build-food-connectivity --config config_poc_east.json --month Jun --resource nectar
-~/.openclaw/shared/venv/bin/python bees.py interactive-map --config config_poc_east.json
-~/.openclaw/shared/venv/bin/python bees.py preview
+python -m pip install pytest
+python -m pytest -q tests
+```
+
+## Other sites
+
+Copy `config_headwaters.json`, change `dataset_id`, `name` and `center`, and run
+`build-site` with it. The optional `site_label` and `site_bed_label` settings
+set the report's wording (the defaults are "home" and "in your yard"). A config
+for a private location, such as a home, should stay out of Git; this repo
+ignores `config_home.json` for that reason.
+
+### Neighbourhood walk survey
+
+How lawns and gardens are kept is the biggest remaining uncertainty. To replace
+the guessed scenarios with an observation, walk a loop of nearby streets in late
+spring or summer, tally front lawns as `no_flowers`, `some_flowers`, or
+`lots_of_flowers`, and count lots with a real flower bed. Copy
+`lawn_survey.example.json` to `data/lawn_survey.json` and enter the counts.
+A survey describes one neighbourhood, so only a config with
+`"use_lawn_survey": true` builds the `survey` scenario in `build-site`. When it
+exists, the report uses it as the headline estimate, and the food calendar
+judges agreement across every scenario it reports (low, base, high and survey).
+
+### Reading the report
+
+`site_report.md` gives plain-language findings, measured paving and canopy near
+the site, and three figures. `food_calendar.png` shows, for each bee group and
+month, whether there is enough food in every scenario, only in some, or in none,
+and how far above the food-desert line the headline scenario sits; months that
+are scarce across the whole study area are starred as season edges.
+`food_map.png` maps food within small-bee range in each scenario on one shared
+scale, with major roads, flower-patch outlines, and bee-range rings.
+`what_would_help.png` estimates how much replacing some lawn with a season-long
+pollinator bed would raise small-bee food (settings in `planting_ideas`), and
+shows which assumption changes the July/September answer most when varied one
+at a time.
+
+### Run provenance
+
+Every build step records a `run_id` in its `info.json`, along with the run it
+was built from and a hash of `resource_model.json` (and of the walk survey).
+`site-report` refuses to combine outputs from different runs, for example a
+food-desert layer left over from before the landscape was rebuilt, or a cube
+built with older assumptions. It also checks that every raster it reads is on
+the current grid. If it refuses, rebuild with `build-site`.
+
+## Command reference
+
+Individual steps, for working on one stage at a time. Without `--config`,
+commands use the regional `config.json` (a 10-mile radius around the city
+centre).
+
+```bash
+python bees.py area                      # save the study circle
+python bees.py fetch-osm                 # Overpass download (alternative to the PBF)
+python bees.py extract-osm-pbf --config config_headwaters.json
+python bees.py fetch-nlcd
+python bees.py preview-nlcd
+python bees.py fetch-cdl
+python bees.py preview-cdl
+python bees.py fetch-impervious
+python bees.py fetch-canopy
+python bees.py build-truth --config config_headwaters.json
+python bees.py preview-truth --config config_headwaters.json
+python bees.py interactive-map --config config_headwaters.json
+python bees.py build-resources --config config_headwaters.json --scenario base
+python bees.py build-food-deserts --config config_headwaters.json --scenario base --month Jun --resource nectar
+python bees.py build-food-connectivity --config config_headwaters.json --scenario base --month Jun --resource nectar
+python bees.py site-report --config config_headwaters.json
+python bees.py preview
 ```
 
 `fetch-osm` downloads separate GeoJSON layers for roads, mapped land use,
@@ -96,67 +177,19 @@ outputs/
                                  preview.png, core_islands_preview.png, info.json,
                                  all_layers.tif, layers/
     report/                      site_report.md, food_calendar.png, food_map.png,
-                                 site_report.json from site-report
+                                 what_would_help.png, site_report.json
 ```
 
-## Home-centered analysis
+## Data sources and credits
 
-`config_home.json` (ignored by Git because it holds a home location) defines a
-two-mile area centered on the house. After the data-acquisition steps above,
-build it for every lawn scenario and summarize the centre with `site-report`:
-
-```bash
-python bees.py extract-osm-pbf --config config_home.json
-python bees.py build-truth --config config_home.json
-python bees.py interactive-map --config config_home.json
-python bees.py build-resources --config config_home.json --scenario base
-python bees.py build-food-deserts --config config_home.json --scenario base --month Jun --resource nectar
-python bees.py build-food-connectivity --config config_home.json --scenario base --month Jun --resource nectar
-python bees.py site-report --config config_home.json
-```
-
-Repeat the three `build-*` commands with `--scenario low` and `--scenario high`,
-and with other month/resource pairs (for example `--month Jul --resource
-pollen`). `site-report` uses whatever has been built. It writes
-`outputs/home/report/site_report.md`: plain-language key findings, measured
-paving and canopy near the site, and two figures. `food_calendar.png` shows,
-for each bee group and month, whether there is enough food in every lawn
-scenario, only in some, or in none, and how many times above the food-desert
-line the base scenario sits; months that are scarce across the whole study
-area are starred as season edges. `food_map.png` maps food within small-bee
-range in the low, base, and high scenarios on one shared scale, with major
-roads, flower-patch outlines, and bee-range rings. `what_would_help.png`
-estimates how much replacing some lawn with a season-long pollinator bed would
-raise small-bee food (in your yard alone, in 1 in 10 nearby yards, in every
-yard; settings in `planting_ideas`), and shows which assumption changes the
-July/September answer most when varied one at a time.
-
-### Neighbourhood walk survey
-
-How lawns and gardens are kept is the biggest remaining uncertainty. To replace
-the guessed scenarios with an observation, walk a loop of nearby streets in late
-spring or summer, tally front lawns as `no_flowers`, `some_flowers`, or
-`lots_of_flowers`, and count lots with a real flower bed. Copy
-`lawn_survey.example.json` to `data/lawn_survey.json`, enter the counts, and
-build the `survey` scenario:
-
-```bash
-python bees.py build-resources --config config_home.json --scenario survey
-python bees.py build-food-deserts --config config_home.json --scenario survey --month Jun --resource nectar
-python bees.py build-food-connectivity --config config_home.json --scenario survey --month Jun --resource nectar
-python bees.py site-report --config config_home.json
-```
-
-When a survey scenario exists, the report uses it as the headline estimate and
-keeps low/high as the uncertainty band.
-
-### Other sites
-
-Any config can be run through the same commands. `config_headwaters.json` centres
-a two-mile area on Headwaters Park downtown; its optional `site_label`
-("Headwaters Park") and `site_bed_label` ("in the park") replace the report's
-default "home" and "in your yard" wording. `portfolio/headwaters/` holds a
-write-up built from that run's report figures.
+- Land cover and fractional impervious surface: USGS Annual NLCD.
+- Tree canopy cover: USFS / MRLC Tree Canopy Cover.
+- Crop identity: USDA NASS Cropland Data Layer.
+- Roads and water: © OpenStreetMap contributors, available under the
+  [Open Database License](https://www.openstreetmap.org/copyright), via the
+  Geofabrik Indiana extract.
+- Aerial imagery in the interactive map: Indiana Geographic Information Office
+  orthophotography (CC0).
 
 ## Evidence fusion
 

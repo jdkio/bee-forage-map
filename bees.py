@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
-"""Acquire raw landscape evidence layers for the Fort Wayne bee-map project."""
+"""Fort Wayne pollinator landscape: from open land-cover and map data to a
+month-by-month estimate of the flower food bees can reach from a site.
+
+Stages: acquire evidence layers, fuse them on a 10 m grid, apply seasonal bloom
+curves under lawn scenarios, map reachable food and food patches, and write a
+plain-language site report. Run `python bees.py --help` for the commands.
+"""
 
 import argparse
 import hashlib
 import json
 import re
+import shutil
 import time
+import uuid
 from pathlib import Path
 
 import contextily as cx
@@ -89,6 +97,80 @@ def resource_dir(config, scenario):
 
 def analysis_dir(config, kind, scenario, resource, month_name):
     return area_dir(config, kind, scenario, f"{resource}_{month_name.lower()}")
+
+
+# --- Run provenance -------------------------------------------------------
+# Each build step stamps its info.json with a fresh run_id and the run_id of the
+# product it was built from, plus a hash of the assumptions it used. The site
+# report follows that chain so it never combines outputs from different runs.
+
+def new_run_id():
+    return uuid.uuid4().hex
+
+
+def file_sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def model_sha256():
+    return file_sha256(ROOT / "resource_model.json")
+
+
+def read_info(path):
+    return json.loads(Path(path).read_text(encoding="utf-8")) if Path(path).exists() else None
+
+
+def run_consistency_problems(landscape, resources, analyses, current_model, current_survey=None):
+    """List reasons the given outputs do not come from one consistent run.
+
+    landscape: landscape info.json dict (or None).
+    resources: {scenario: resource info.json dict or None}.
+    analyses:  {label: (scenario, analysis info.json dict or None)}.
+    current_model / current_survey: sha256 of resource_model.json and of the
+    walk-survey file as they are now (survey may be None when absent).
+    """
+    rebuild = "rebuild it with the current build-truth / build-resources / build-* commands"
+    problems = []
+    landscape_id = (landscape or {}).get("run_id")
+    if not landscape_id:
+        problems.append(f"landscape/info.json has no run_id; {rebuild}")
+    for scenario, info in resources.items():
+        where = f"resources/{scenario}"
+        if not info or not info.get("run_id"):
+            problems.append(f"{where} has no run provenance; {rebuild}")
+            continue
+        if landscape_id and info.get("landscape_run_id") != landscape_id:
+            problems.append(f"{where} was built from a different landscape run than landscape/")
+        if info.get("model_sha256") != current_model:
+            problems.append(f"{where} was built with a different resource_model.json")
+        if scenario == "survey" and info.get("survey_sha256") != current_survey:
+            problems.append(f"{where} was built from a different walk survey")
+    for label_, (scenario, info) in analyses.items():
+        if not info or not info.get("resource_run_id"):
+            problems.append(f"{label_} has no run provenance; {rebuild}")
+            continue
+        resource = resources.get(scenario) or {}
+        if info["resource_run_id"] != resource.get("run_id"):
+            problems.append(f"{label_} was built from an older resources/{scenario} run")
+        if info.get("model_sha256") != current_model:
+            problems.append(f"{label_} was built with a different resource_model.json")
+    return problems
+
+
+def check_grid(path, transform, shape):
+    """Raise if a raster is not on the study area's current grid."""
+    with rasterio.open(path) as source:
+        if source.transform != transform or source.shape != tuple(shape):
+            raise ValueError(f"{path} is not on the current landscape grid; rebuild it")
+
+
+def classify_agreement(values_by_scenario, line):
+    """Per month: 'enough' if every scenario is at/above the line, 'desert' if
+    every scenario is below it, otherwise 'depends'."""
+    stacked = np.asarray(list(values_by_scenario.values()), dtype=float)
+    worst, best = stacked.min(axis=0), stacked.max(axis=0)
+    return ["enough" if lo >= line else "desert" if hi < line else "depends"
+            for lo, hi in zip(worst, best)]
 
 
 LAWN_SURVEY_PATH = DATA / "lawn_survey.json"
@@ -367,11 +449,14 @@ def fetch_osm(config, force=False, selected_layer=None):
         print(f"  saved {len(layer):,} features")
 
 
+INDIANA_PBF_URL = "https://download.geofabrik.de/north-america/us/indiana-latest.osm.pbf"
+
+
 def extract_osm_pbf(config):
     """Extract roads and water locally from the downloaded Indiana OSM PBF."""
     pbf_path = DATA / "indiana-latest.osm.pbf"
     if not pbf_path.exists():
-        raise FileNotFoundError(f"Missing {pbf_path}")
+        raise FileNotFoundError(f"Missing {pbf_path}; download it from {INDIANA_PBF_URL}")
     area = study_area(config)
     save_study_area(area, config)
     west, south, east, north = area.total_bounds
@@ -727,6 +812,7 @@ def build_truth(config):
     metadata["dataset_id"] = config.get("dataset_id", "main")
     metadata["base_cover_note"] = "base_cover.tif is cover.tif without OSM road codes (water still applied)."
     metadata["fraction_layers"] = fraction_notes
+    metadata["run_id"] = new_run_id()
     (truth_path(config, "info.json")).write_text(json.dumps(metadata, indent=2) + "\n")
     print(f"Saved fused rasters and metadata under {truth_path(config, '').parent}")
 
@@ -1014,6 +1100,10 @@ def build_resource_preview(config, scenario="base"):
         "lawn_scenario": scenario,
         "method": method,
         "lawn_scenario_settings": lawn_scenario_settings(model, scenario),
+        "run_id": new_run_id(),
+        "landscape_run_id": (read_info(truth_path(config, "info.json")) or {}).get("run_id"),
+        "model_sha256": file_sha256(model_path),
+        "survey_sha256": file_sha256(LAWN_SURVEY_PATH) if scenario == "survey" else None,
         "expanded_truth_code_mixtures": mixtures,
         "dataset_id": config.get("dataset_id", "main"),
         "grid_cell_area_m2": cell_area,
@@ -1206,6 +1296,8 @@ def build_food_deserts(config, month_name, resource, scenario="base"):
             for description in descriptions
         ],
     }
+    info["resource_run_id"] = (read_info(cube_path.parent / "info.json") or {}).get("run_id")
+    info["model_sha256"] = model_sha256()
     info_path = out_dir / "info.json"
     info_path.write_text(json.dumps(info, indent=2) + "\n")
     print(f"Saved {output_path}")
@@ -1509,6 +1601,8 @@ def build_food_connectivity(config, month_name, resource, scenario="base"):
             for description in descriptions
         ],
     }
+    info["resource_run_id"] = (read_info(cube_path.parent / "info.json") or {}).get("run_id")
+    info["model_sha256"] = model_sha256()
     info_path = out_dir / "info.json"
     info_path.write_text(json.dumps(info, indent=2) + "\n")
     print(f"Saved {output_path}")
@@ -1768,9 +1862,26 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
     available = [s for s in scenarios if (resource_dir(config, s) / "resource_cube.tif").exists()]
     if not available:
         raise FileNotFoundError("Run build-resources for at least one scenario first")
+    # Refuse to mix outputs from different runs (e.g. a stale cube next to a rebuilt landscape).
+    analysis_infos = {}
+    for scenario in available:
+        for kind in ("food_deserts", "connectivity"):
+            for analysis in sorted(p for p in area_dir(config, kind, scenario).glob("*_*") if p.is_dir()):
+                analysis_infos[f"{kind}/{scenario}/{analysis.name}"] = (
+                    scenario, read_info(analysis / "info.json"))
+    survey_hash = file_sha256(LAWN_SURVEY_PATH) if LAWN_SURVEY_PATH.exists() else None
+    problems = run_consistency_problems(
+        read_info(truth_path(config, "info.json")),
+        {s: read_info(resource_dir(config, s) / "info.json") for s in available},
+        analysis_infos, model_sha256(), survey_hash,
+    )
+    if problems:
+        raise ValueError("Outputs come from different runs; rebuild before reporting:\n  - "
+                         + "\n  - ".join(problems))
     food = {}  # food[scenario][group] = {"nectar": [...], "pollen": [...], "limiting": [...]}
     area_limiting = {}
     for scenario in available:
+        check_grid(resource_dir(config, scenario) / "resource_cube.tif", transform, cover.shape)
         with rasterio.open(resource_dir(config, scenario) / "resource_cube.tif") as source:
             cube = source.read(list(range(1, 25)))  # day nectar + day pollen
         cube = np.where(study_mask[None], cube, 0)
@@ -1790,16 +1901,16 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
     # The headline estimate: the walk survey when one has been built, else base.
     base_s = ("survey" if "survey" in available
               else "base" if "base" in available else available[len(available) // 2])
+    # Agreement is judged across every scenario in the report, not just low/high:
+    # a walk survey can fall outside the guessed range.
+    runs = ", ".join(available)
     # Months when even the best scenario's area-wide average is below the line:
     # scarcity is the season itself, not this neighbourhood.
-    season_edge = [m for m in season if area_limiting[high_s][m] < line]
+    season_edge = [m for m in season if max(area_limiting[s][m] for s in available) < line]
     status = {}
     for name, _ in groups:
-        status[name] = []
-        for m in season:
-            worst = food[low_s][name]["limiting"][m]
-            best = food[high_s][name]["limiting"][m]
-            status[name].append("enough" if worst >= line else "desert" if best < line else "depends")
+        by_scenario = {s: [food[s][name]["limiting"][m] for m in season] for s in available}
+        status[name] = classify_agreement(by_scenario, line)
 
     # --- Nearest concentrated food patches (from connectivity layers).
     patches = {}
@@ -1813,6 +1924,7 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
                 path = analysis / "layers" / f"food_networks_gap_{gap_m:g}m.tif"
                 if not path.exists():
                     continue
+                check_grid(path, transform, cover.shape)
                 with rasterio.open(path) as source:
                     net = source.read(1)
                 is_patch = net > 0
@@ -1845,9 +1957,9 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
         (report_dir / stale).unlink(missing_ok=True)
     status_colors = {"enough": "#5aae61", "depends": "#f6d55c", "desert": "#d6604d"}
     status_text = {
-        "enough": "enough food in every lawn scenario",
+        "enough": f"enough food in every scenario ({runs})",
         "depends": "depends on how lawns and gardens are kept",
-        "desert": "food desert in every scenario",
+        "desert": f"food desert in every scenario ({runs})",
     }
 
     # --- Figure 1: food calendar + season curves.
@@ -1884,8 +1996,8 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
     group_colors = ["#1b7837", "#2166ac", "#b35806"]
     x_months = np.arange(12)
     for (name, distance_m), color in zip(groups, group_colors):
-        lows = np.asarray(food[low_s][name]["limiting"]) / line
-        highs = np.asarray(food[high_s][name]["limiting"]) / line
+        spread = np.asarray([food[s][name]["limiting"] for s in available]) / line
+        lows, highs = spread.min(axis=0), spread.max(axis=0)
         bases = np.asarray(food[base_s][name]["limiting"]) / line
         ax.fill_between(x_months, lows, highs, color=color, alpha=0.13)
         ax.plot(x_months, bases, color=color, lw=2.4, marker="o", ms=4,
@@ -1897,7 +2009,7 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
     ax.set_xlim(-0.3, 11.3)
     ax.set_ylim(bottom=0)
     ax.set_ylabel(f"food reachable from {site}\n(× food-desert line)")
-    ax.set_title(f"Through the year: line = {base_s} scenario, shading = {low_s} to {high_s} lawn/garden range",
+    ax.set_title(f"Through the year: line = {base_s} scenario, shading = range across {runs}",
                  fontsize=12)
     ax.grid(alpha=0.25)
     ax.legend(loc="upper right", fontsize=10)
@@ -1925,10 +2037,14 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
     theta = np.linspace(0, 2 * np.pi, 240)
     for ax, scenario in zip(axes, map_scenarios):
         desert_dir = analysis_dir(config, "food_deserts", scenario, map_resource, map_month)
-        with rasterio.open(desert_dir / "layers" / f"accessible_food_{small_m:g}m.tif") as source:
+        access_path = desert_dir / "layers" / f"accessible_food_{small_m:g}m.tif"
+        check_grid(access_path, transform, cover.shape)
+        with rasterio.open(access_path) as source:
             access = source.read(1)
         net_path = (analysis_dir(config, "connectivity", scenario, map_resource, map_month)
                     / "layers" / f"food_networks_gap_{settings['connectivity_gaps_m'][0]:g}m.tif")
+        if net_path.exists():
+            check_grid(net_path, transform, cover.shape)
         image = np.ones((*cover.shape, 4))
         bins = np.clip(np.digitize(access, levels) - 1, 0, len(level_colors) - 1)
         for index, color in enumerate(level_colors):
@@ -1966,6 +2082,9 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
         fontsize=12,
     )
     fig.tight_layout(rect=(0, 0.09, 1, 0.93))
+    fig.text(0.995, 0.005, "Roads © OpenStreetMap contributors (ODbL) · land cover and paving: "
+             "USGS Annual NLCD · tree canopy: USFS", ha="right", va="bottom", fontsize=8,
+             color="#555555")
     map_path = report_dir / "food_map.png"
     fig.savefig(map_path, dpi=120)
     plt.close(fig)
@@ -2003,6 +2122,8 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
             f"{month_span(enough, months)}; depends on lawns/gardens {month_span(depends, months)}; "
             f"desert in every scenario {month_span(desert, months)}."
         )
+    lines.append(f"- **Scenarios compared:** {runs}; the numbers in the calendar are the "
+                 f"{base_s} scenario.")
     if season_edge:
         lines.append(
             f"- **Season edges:** {month_span([months[m] for m in season_edge], months)} are below "
@@ -2163,7 +2284,9 @@ def make_interactive_map(config):
         tiles=("https://di-ingov.img.arcgis.com/arcgis/rest/services/"
                "CacheWebMercator/IndianaCurrentImageryCacheL19v4/MapServer/"
                "tile/{z}/{y}/{x}"),
-        attr="Indiana Geographic Information Office orthophotography (CC0)",
+        attr=("Indiana Geographic Information Office orthophotography (CC0) | "
+              "Overlays © <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a> "
+              "contributors, USGS NLCD, USDA CDL"),
         name="Indiana current aerial imagery", overlay=False,
         max_zoom=23, max_native_zoom=23, show=True,
     ).add_to(viewer)
@@ -2571,6 +2694,30 @@ def make_preview(config):
     print(f"Saved {path}")
 
 
+SITE_ANALYSES = [("Jun", "nectar"), ("Jul", "pollen")]
+
+
+def build_site(config):
+    """Clean rebuild of one study area, from local OSM extract to site report.
+
+    Removes the area's previous generated outputs first so the report can never
+    pick up a stale scenario or analysis. Regional rasters in data/ are reused.
+    """
+    for part in ("landscape", "resources", "food_deserts", "connectivity", "report"):
+        shutil.rmtree(area_dir(config, part), ignore_errors=True)
+    extract_osm_pbf(config)
+    build_truth(config)
+    make_interactive_map(config)
+    # The walk survey describes one neighbourhood, so a site opts in to it explicitly.
+    scenarios = ["low", "base", "high"] + (["survey"] if config.get("use_lawn_survey") else [])
+    for scenario in scenarios:
+        build_resource_preview(config, scenario)
+        for month_name, resource in SITE_ANALYSES:
+            build_food_deserts(config, month_name, resource, scenario)
+            build_food_connectivity(config, month_name, resource, scenario)
+    build_site_report(config)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -2582,6 +2729,7 @@ def main():
             "build-food-deserts",
             "build-food-connectivity",
             "site-report",
+            "build-site",
             "fetch-impervious",
             "fetch-canopy",
         ],
@@ -2641,6 +2789,8 @@ def main():
         fetch_fraction_layer(config, "canopy")
     elif args.command == "site-report":
         build_site_report(config)
+    elif args.command == "build-site":
+        build_site(config)
 
 
 if __name__ == "__main__":

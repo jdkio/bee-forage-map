@@ -5,3 +5,6 @@ __pycache__/
 
 config_home.json
 .venv/
+
+# Personal planning notes (kept locally, not published)
+notes.md
