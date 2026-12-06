@@ -150,6 +150,14 @@ python bees.py site-report --config config_home.json
 When a survey scenario exists, the report uses it as the headline estimate and
 keeps low/high as the uncertainty band.
 
+### Other sites
+
+Any config can be run through the same commands. `config_headwaters.json` centres
+a two-mile area on Headwaters Park downtown; its optional `site_label`
+("Headwaters Park") and `site_bed_label` ("in the park") replace the report's
+default "home" and "in your yard" wording. `portfolio/headwaters/` holds a
+write-up built from that run's report figures.
+
 ## Evidence fusion
 
 `build-truth` creates a conservative best-estimate cover raster plus separate

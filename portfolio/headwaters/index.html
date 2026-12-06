@@ -1,0 +1,265 @@
+<title>Headwaters Park Bee Forage</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:ital,wght@0,400;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a single reading column (field-report style) with wide figure plates that break out of it. */
+:root {
+  --bg: #f6f7f3;
+  --surface: #ffffff;
+  --fg: #1d2a24;
+  --muted: #56645c;
+  --rule: #d9ded6;
+  --river: #1f5e63;
+  --pollen: #c98a0c;
+  --desert: #b8432f;
+  --plate: #ffffff;
+  --display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121a17; --surface: #19231f; --fg: #e4ebe6; --muted: #9aa9a0; --rule: #2c3a34;
+    --river: #6fb7b9; --pollen: #e7b240; --desert: #e2775f; --plate: #f4f5f1; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121a17; --surface: #19231f; --fg: #e4ebe6; --muted: #9aa9a0; --rule: #2c3a34;
+  --river: #6fb7b9; --pollen: #e7b240; --desert: #e2775f; --plate: #f4f5f1; color-scheme: dark;
+}
+
+body {
+  background: var(--bg); color: var(--fg);
+  font: 400 1.0625rem/1.65 var(--body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+main { max-width: 68rem; margin: 0 auto; padding-block: 3.5rem 5rem; display: grid; gap: 4rem; }
+.col { max-width: 42rem; }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; line-height: 1.12; margin: 0; }
+h1 { font-size: clamp(2.4rem, 6vw, 4rem); font-weight: 700; letter-spacing: -0.02em; }
+h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); font-weight: 700; letter-spacing: -0.01em; }
+h3 { font-size: 1.15rem; font-weight: 500; }
+p { margin: 0; }
+.stack { display: grid; gap: 1rem; }
+.eyebrow {
+  font: 500 0.78rem/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--river);
+}
+.lede { font-size: 1.25rem; color: var(--muted); max-width: 40rem; }
+a { color: var(--river); }
+code { font-family: var(--mono); font-size: 0.88em; }
+
+/* hero */
+header { display: grid; gap: 1.25rem; }
+.coords { font-family: var(--mono); font-size: 0.85rem; color: var(--muted); }
+.facts {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1px;
+  background: var(--rule); border: 1px solid var(--rule); margin-top: 1rem;
+}
+.fact { background: var(--surface); padding: 1.1rem 1.2rem; display: grid; gap: 0.3rem; align-content: start; }
+.fact b {
+  font: 700 2rem/1 var(--display); font-variant-numeric: tabular-nums; color: var(--fg);
+}
+.fact b.warn { color: var(--desert); }
+.fact span { font-size: 0.9rem; color: var(--muted); line-height: 1.4; }
+
+/* figures */
+figure { margin: 0; display: grid; gap: 0.75rem; }
+.plate {
+  background: var(--plate); border: 1px solid var(--rule); border-radius: 4px;
+  padding: clamp(0.5rem, 2vw, 1.25rem); overflow-x: auto;
+}
+.plate img { display: block; width: 100%; min-width: 34rem; height: auto; }
+figcaption { font-size: 0.9rem; color: var(--muted); max-width: 46rem; }
+figcaption b { color: var(--fg); font-weight: 600; }
+
+section { display: grid; gap: 1.5rem; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 2rem 3rem; }
+.two > * { min-width: 0; }
+ul.find { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.9rem; }
+ul.find li { padding-left: 1.1rem; position: relative; }
+ul.find li::before {
+  content: ""; position: absolute; left: 0; top: 0.62em; width: 0.45rem; height: 0.45rem;
+  border-radius: 50%; background: var(--pollen);
+}
+
+/* pipeline */
+ol.pipe {
+  list-style: none; margin: 0; padding: 0; counter-reset: s;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr)); gap: 1rem;
+}
+ol.pipe li {
+  counter-increment: s; border-top: 3px solid var(--river); padding-top: 0.8rem;
+  display: grid; gap: 0.35rem; align-content: start;
+}
+ol.pipe li::before {
+  content: "Stage " counter(s); font: 500 0.75rem/1 var(--mono); letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--river);
+}
+ol.pipe p { font-size: 0.92rem; color: var(--muted); line-height: 1.5; }
+
+/* tables */
+.tablewrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 4px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+th, td { text-align: left; padding: 0.65rem 0.9rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font: 500 0.75rem/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.decisions { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 1.75rem 2.5rem; }
+.decisions > div { display: grid; gap: 0.5rem; align-content: start; min-width: 0; }
+.decisions p { font-size: 0.97rem; color: var(--muted); }
+
+.note {
+  border-left: 3px solid var(--pollen); padding: 0.2rem 0 0.2rem 1rem; color: var(--muted); font-size: 0.97rem;
+}
+footer { border-top: 1px solid var(--rule); padding-top: 1.5rem; font-size: 0.9rem; color: var(--muted); display: grid; gap: 0.5rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.chips span {
+  font: 400 0.8rem/1 var(--mono); padding: 0.4rem 0.6rem; border: 1px solid var(--rule);
+  border-radius: 3px; background: var(--surface); color: var(--fg);
+}
+</style>
+
+<main>
+  <header>
+    <p class="eyebrow">Landscape ecology · geospatial modeling</p>
+    <h1>Can bees eat at Headwaters&nbsp;Park?</h1>
+    <p class="lede">A month-by-month estimate of the flower food that wild bees and honey bees can reach from a downtown Fort Wayne park, built from open satellite and map data, with the uncertainty kept visible.</p>
+    <p class="coords">Headwaters Park · 41.0852° N, 85.1398° W · where the St.&nbsp;Joseph and St.&nbsp;Marys rivers meet to form the Maumee · 2-mile study radius on a 10 m grid</p>
+    <div class="facts">
+      <div class="fact"><b>52%</b><span>of the ground within 250&nbsp;m is paved or roofed (measured)</span></div>
+      <div class="fact"><b>25%</b><span>of that 250&nbsp;m circle is river, which feeds no bees</span></div>
+      <div class="fact"><b class="warn">Jul–Aug</b><span>small solitary bees fall below the food-desert line in the base scenario</span></div>
+      <div class="fact"><b>Apr–May</b><span>the only months with ample food for every bee group in every scenario</span></div>
+    </div>
+  </header>
+
+  <section>
+    <div class="col stack">
+      <p class="eyebrow">The question</p>
+      <h2>Is there enough flower food within flying distance, in every month?</h2>
+      <p>Bees don’t need flowers somewhere in the county. They need them within flying range of the nest, and in every month they are active. A small solitary bee forages within about 250&nbsp;m, a bumblebee about 750&nbsp;m and a honey bee about 1,500&nbsp;m. A park can look green and still sit inside a food desert if the blocks around it are pavement and mown turf.</p>
+      <p>The model estimates nectar and pollen for every 10&nbsp;m cell and month. It then weights flowers by distance from the nest for each bee group, following the Lonsdorf et&nbsp;al. (2009) approach used in the InVEST pollination model. It compares the result to a fixed food-desert line, so months and scenarios can be compared directly.</p>
+    </div>
+  </section>
+
+  <section>
+    <figure>
+      <div class="plate"><img src="food_calendar.png" alt="Food calendar for Headwaters Park. Top: a grid of months March to October for three bee groups, colored green for enough food, yellow for depends on lawn management, red for food desert. April and May are green for all groups; July and August are yellow; March and October are red. Bottom: food through the year as a multiple of the food-desert line, peaking in May at 1.6 times for small bees and 2.2 times for honey bees."></div>
+      <figcaption><b>Food calendar.</b> Each cell is the base-scenario food as a multiple of the food-desert line, using whichever of nectar or pollen is scarcer. The colors account for all three lawn scenarios. Shading in the lower chart spans the low to high lawn scenarios.</figcaption>
+    </figure>
+    <div class="two">
+      <div class="stack">
+        <h3>What the calendar shows</h3>
+        <ul class="find">
+          <li><b>Spring is fine.</b> Street trees, maples and lawn weeds in bloom put every bee group above the line in April and May.</li>
+          <li><b>Midsummer depends on lawns.</b> From June to August the answer depends on how lawns and gardens are kept. Small bees fall to 0.9× the line in the base scenario.</li>
+          <li><b>September is a local gap.</b> Small bees and bumblebees are in a desert in every scenario, but the study area as a whole is not. That makes late summer the season to target here.</li>
+        </ul>
+      </div>
+      <div class="stack">
+        <h3>Comparison with a residential site</h3>
+        <p>I ran the same pipeline on a low-density residential neighborhood in the same city, with 33% paving within 250&nbsp;m. Small bees there have 2.0–2.5× the food-desert line through the summer. Downtown, the same bees hover right at the line. Same city, same season curves: the difference is how much ground is left unpaved.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <figure>
+      <div class="plate"><img src="food_map.png" alt="Three circular maps of the 2-mile study area for low, base and high lawn scenarios. Green shades show food within 250 metres; an orange and red food-desert zone sits just south of the Headwaters Park star over the downtown core, shrinking from low to high scenario. Purple outlines mark meadow and wetland flower patches, mostly near the edges of the circle."></div>
+      <figcaption><b>Where the gap is.</b> June nectar within small-bee range (~250&nbsp;m) under each lawn scenario, all on one scale. The star marks the park. Rings show the three bee groups’ typical ranges. Purple outlines mark concentrated flower patches such as meadows, wetlands and flowering parkland.</figcaption>
+    </figure>
+    <div class="col stack">
+      <p>The park sits on the north edge of a downtown food desert centered on the high-intensity core. The desert shrinks between the low and high scenarios but never disappears. The nearest concentrated flower patch is about 770&nbsp;m away. That is far past a small bee’s typical range, so the park’s own planting carries most of the weight for short-range bees.</p>
+    </div>
+  </section>
+
+  <section>
+    <figure>
+      <div class="plate"><img src="what_would_help.png" alt="Left: food reachable by small solitary bees from March to October, comparing today with one 20 square metre pollinator bed, one in ten nearby yards adding a bed, and every nearby yard adding a bed. Only the every-yard option visibly lifts the curve, and only by about 0.05 to 0.07. Right: a tornado chart of six assumptions; how lawns are kept moves the July estimate from 0.7 to 1.2 times and September from 0.5 to 0.8 times, the widest of any assumption."></div>
+      <figcaption><b>What would help, and which assumption matters most.</b> Left: small-bee food if season-long pollinator beds replace some lawn. Right: the July and September estimate when one assumption is changed at a time. The red line is the food-desert line.</figcaption>
+    </figure>
+    <div class="two">
+      <div class="stack">
+        <h3>Single beds don’t move the average</h3>
+        <p>One 20&nbsp;m² bed helps the bees nesting right beside it, but it barely changes food averaged over a 250&nbsp;m range. Even a bed in every nearby yard adds only about 0.05–0.07× in summer. Downtown simply has few yards. For a site like this, the bigger lever is likely converting larger areas of mown turf in the park to meadow, especially plants that bloom from August to October.</p>
+      </div>
+      <div class="stack">
+        <h3>The model knows where it is weakest</h3>
+        <p>The sensitivity panel ranks the guesses. How lawns are kept matters most: July moves from 0.7× to 1.2×, which crosses the food-desert line. Flowers in garden beds come second. Tree shade and street-tree bloom barely matter. This tells you what to measure next: a short neighborhood walk tallying weedy and tidy lawns, which the pipeline already accepts as a <code>survey</code> scenario.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="col stack">
+      <p class="eyebrow">How it works</p>
+      <h2>Five stages, each with an inspectable output</h2>
+      <p>The work is a single Python command-line tool. Each stage writes GeoTIFFs, preview images and an <code>info.json</code> recording its sources and settings, so any result can be traced back to the data that produced it.</p>
+    </div>
+    <ol class="pipe">
+      <li><h3>Acquire</h3><p>Download and clip land cover, cropland, paving, tree canopy and OpenStreetMap roads and water. Downloads resume if interrupted, and requests to public servers are rate-limited.</p></li>
+      <li><h3>Fuse evidence</h3><p>Merge the sources onto one 10&nbsp;m grid, with separate rasters for where each value came from, how confident it is, and where sources conflict.</p></li>
+      <li><h3>Seasonal food</h3><p>Apply editable bloom curves for each habitat type to build a 36-band cube: daytime nectar, daytime pollen and night nectar for each month, under three lawn scenarios.</p></li>
+      <li><h3>Reachability</h3><p>Weight food by an exponential distance decay for each bee group, mark food deserts, and map flower patches and the gaps between them.</p></li>
+      <li><h3>Site report</h3><p>Summarize any point as plain-language findings, the three figures above, a planting comparison and a one-at-a-time sensitivity test.</p></li>
+    </ol>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Data</th><th>Source</th><th>Used for</th></tr></thead>
+        <tbody>
+          <tr><td>Annual NLCD land cover, 2025</td><td>USGS (30&nbsp;m, Web Coverage Service)</td><td>The complete base map of land cover</td></tr>
+          <tr><td>Fractional impervious surface, 2025</td><td>USGS Annual NLCD</td><td>Measured paving and roofs per cell</td></tr>
+          <tr><td>Tree canopy cover, 2021</td><td>USFS / MRLC</td><td>Tree bloom and shading of ground flowers</td></tr>
+          <tr><td>Cropland Data Layer, 2025</td><td>USDA NASS</td><td>Which crop is growing on farmland</td></tr>
+          <tr><td>Roads and water</td><td>OpenStreetMap (Geofabrik Indiana extract)</td><td>Narrow features too small for 30&nbsp;m pixels</td></tr>
+          <tr><td>Orthophotography</td><td>Indiana Geographic Information Office</td><td>Visual checks and point annotation in an interactive map</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="col stack">
+      <p class="eyebrow">Design decisions</p>
+      <h2>Choices that kept the model honest</h2>
+    </div>
+    <div class="decisions">
+      <div>
+        <h3>Ranges, not one number</h3>
+        <p>The least-known input is how lawns are kept, and residential land dominates a city. So the model runs low, base and high lawn scenarios and reports where they disagree. In the calendar, yellow means the answer depends on lawn management.</p>
+      </div>
+      <div>
+        <h3>Fixed thresholds instead of percentiles</h3>
+        <p>Early versions set food-desert and patch cutoffs by percentile, so every map had deserts and adding flowers could never remove them. Worse, the median cutoff happened to equal the food level of low-density housing, so connectivity was decided by a tie. Fixed food levels made months, scenarios and sites directly comparable.</p>
+      </div>
+      <div>
+        <h3>Measured paving, without counting roads twice</h3>
+        <p>Rasterizing OpenStreetMap roads at 10&nbsp;m turns a street into a 20–30&nbsp;m band of pavement that the satellite paving layer already measures. Food is computed from the land cover before roads are painted on, using the measured paving and canopy fractions.</p>
+      </div>
+      <div>
+        <h3>Skipping parcel-level image segmentation</h3>
+        <p>I tested SLIC, Felzenszwalb and watershed segmentation on 0.3&nbsp;m aerial imagery. Felzenszwalb worked best, but all three failed under leafless trees and shadows. I kept imagery for checking and spot corrections and modeled yards statistically, because the question is about landscape-scale food, not individual lawns.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="col stack">
+      <p class="eyebrow">Limits</p>
+      <h2>What this does and doesn’t claim</h2>
+      <p>Food values are relative units built from assumed bloom curves, not measured grams of nectar. The food-desert line is a fixed comparison point, not a prediction of colony survival. Satellite land cover is 30&nbsp;m, so the park’s own flower beds are below the map’s resolution and count as generic open space. The results are best read as patterns and as differences between scenarios and sites.</p>
+      <p class="note">Next steps: a lawn walk survey to replace the guessed scenarios, park-scale meadow conversion as a planting option, and a forager simulation for a fixed hive on top of the same seasonal food cube.</p>
+    </div>
+  </section>
+
+  <footer>
+    <div class="chips">
+      <span>Python</span><span>rasterio</span><span>GeoPandas</span><span>SciPy</span><span>pyosmium</span><span>Matplotlib</span><span>Leaflet</span><span>pytest</span>
+    </div>
+    <p>About 2,600 lines of Python in one command-line tool. The same commands rebuild any site from a small config file.</p>
+  </footer>
+</main>

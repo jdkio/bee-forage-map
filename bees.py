@@ -1551,7 +1551,8 @@ def site_kernel(study_mask, row, col, distance_m, cell_m):
     return kernel / kernel.sum()
 
 
-def planting_impact(model, study_mask, base_cover, row, col, cell_m, distance_m, baseline):
+def planting_impact(model, study_mask, base_cover, row, col, cell_m, distance_m, baseline,
+                    bed_place="in your yard"):
     """Food reachable from the site if pollinator beds replace some lawn.
 
     baseline: {"nectar": [12], "pollen": [12]} at the site for one bee group.
@@ -1569,7 +1570,7 @@ def planting_impact(model, study_mask, base_cover, row, col, cell_m, distance_m,
     bed = ideas["bed_area_m2"]
     lot = ideas["typical_lot_m2"]
     options = {
-        f"one {bed:g} m² bed in your yard": kernel[row, col] * bed / cell_area,
+        f"one {bed:g} m² bed {bed_place}": kernel[row, col] * bed / cell_area,
         f"1 in 10 nearby yards add a {bed:g} m² bed": nearby_weight * 0.1 * bed / lot,
         f"every nearby yard adds a {bed:g} m² bed": nearby_weight * 1.0 * bed / lot,
     }
@@ -1650,7 +1651,7 @@ def assumption_sensitivity(config, model, scenario, study_mask, row, col, cell_m
 
 
 def plot_planting_and_sensitivity(path, months, line, groups, primary, food_primary, planting,
-                                  sensitivity):
+                                  sensitivity, site="home"):
     """Two-panel figure: 'what would help' and 'which assumption matters most'."""
     panels = 2 if sensitivity else 1
     fig, axes = plt.subplots(1, panels, figsize=(8.5 * panels, 6.2),
@@ -1700,7 +1701,7 @@ def plot_planting_and_sensitivity(path, months, line, groups, primary, food_prim
                         color="#444444")
         ax.axvline(1, color="#b2182b", lw=1.2)
         ax.set_yticks(y, order, fontsize=9)
-        ax.set_xlabel(f"{sensitivity['group']} food at home (× food-desert line)")
+        ax.set_xlabel(f"{sensitivity['group']} food at {site} (× food-desert line)")
         ax.set_title("Which assumption matters most?\n"
                      "bar = range when one guess is changed (dotted = current estimate)", fontsize=12)
         ax.set_xlim(left=0)
@@ -1719,6 +1720,8 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
     Writes outputs/<area>/report/{site_report.md, food_calendar.png,
     food_map.png, site_report.json}.
     """
+    site = config.get("site_label", "home")
+    bed_place = config.get("site_bed_label", "in your yard")
     model = load_config(ROOT / "resource_model.json")
     settings = model["food_desert_model"]
     months = model["months"]
@@ -1868,7 +1871,7 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
     for spine in ax.spines.values():
         spine.set_visible(False)
     ax.set_title(
-        "Food calendar for bees living at home — is there enough to eat?\n"
+        f"Food calendar for bees living at {site} — is there enough to eat?\n"
         f"number = {base_s}-scenario food as a multiple of the food-desert line "
         "(the scarcer of nectar and pollen)",
         fontsize=12,
@@ -1893,7 +1896,7 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
     ax.set_xticks(x_months, months)
     ax.set_xlim(-0.3, 11.3)
     ax.set_ylim(bottom=0)
-    ax.set_ylabel("food reachable from home\n(× food-desert line)")
+    ax.set_ylabel(f"food reachable from {site}\n(× food-desert line)")
     ax.set_title(f"Through the year: line = {base_s} scenario, shading = {low_s} to {high_s} lawn/garden range",
                  fontsize=12)
     ax.grid(alpha=0.25)
@@ -1953,7 +1956,7 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
     handles += [plt.Line2D([], [], color="#3f007d", lw=1.2),
                 plt.Line2D([], [], color="#222222", lw=1.5),
                 plt.Line2D([], [], marker="*", ls="", ms=13, mfc="gold", mec="black")]
-    labels = level_labels + ["meadow/wetland-grade flower patch (outline)", "major road", "home"]
+    labels = level_labels + ["meadow/wetland-grade flower patch (outline)", "major road", site]
     fig.legend(handles, labels, loc="lower center", ncol=5, frameon=False, fontsize=10)
     fig.suptitle(
         f"Where {small_name} can find {map_resource} in {map_month} — food within ~{small_m:g} m "
@@ -1970,13 +1973,13 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
     # --- Figure 3: what would help, and which assumption matters most.
     small_name, small_m = groups[0]
     planting = planting_impact(model, study_mask, land, row, col, cell_m, small_m,
-                               food[base_s][small_name])
+                               food[base_s][small_name], bed_place=bed_place)
     focus_months = ["Jul", "Sep"]
     sensitivity = assumption_sensitivity(config, model, base_s, study_mask, row, col, cell_m,
                                          groups, focus_months)
     help_path = report_dir / "what_would_help.png"
     plot_planting_and_sensitivity(help_path, months, line, groups, base_s, food[base_s],
-                                  planting, sensitivity)
+                                  planting, sensitivity, site=site)
 
     # --- Plain-language markdown.
     lines = [
@@ -2030,7 +2033,7 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
         "",
         "## What would help",
         "",
-        f"Estimated {small_name} food at home ({base_s} scenario) if a season-long pollinator bed "
+        f"Estimated {small_name} food at {site} ({base_s} scenario) if a season-long pollinator bed "
         "(early bulbs through late asters) replaces some lawn:",
         "",
         "| Option | " + " | ".join(months[m] for m in season) + " |",
@@ -2072,7 +2075,7 @@ def build_site_report(config, scenarios=("low", "base", "high", "survey"), map_m
         "- **Typical ranges** use an exponential distance decay (Lonsdorf et al. 2009 / InVEST): "
         "nearby flowers count most. Bees can fly farther, at a cost.",
         "- **Scenarios:** *survey* (if present) = your neighbourhood walk tally; "
-        "*low* = tidy treated lawns, few gardens; *base* = Jeff's original guess; "
+        "*low* = tidy treated lawns, few gardens; *base* = the author's original guess; "
         "*high* = clover/dandelion-friendly lawns and more beds.",
         "- **Concentrated patches** are connected areas of at least "
         f"{settings['flowering_cell_minimum']:g} per m² holding at least "

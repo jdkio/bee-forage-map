@@ -1,0 +1,17 @@
+{
+  "dataset_id": "headwaters",
+  "name": "Headwaters Park, downtown Fort Wayne",
+  "site_label": "Headwaters Park",
+  "site_bed_label": "in the park",
+  "center": {
+    "latitude": 41.0852,
+    "longitude": -85.1398,
+    "description": "Headwaters Park (333 S Clinton St), near the confluence of the St. Joseph, St. Marys and Maumee rivers; centroid of the OSM park polygon"
+  },
+  "radius_miles": 2.0,
+  "osm_tiles_per_side": 2,
+  "osm_request_delay_seconds": 15,
+  "nlcd_year": 2025,
+  "cdl_year": 2025,
+  "cdl_fips": "18003"
+}
