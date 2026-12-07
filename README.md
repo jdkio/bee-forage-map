@@ -6,8 +6,8 @@ and map data, and reports how much the answer depends on uncertain assumptions.
 
 ![Food calendar for Headwaters Park](portfolio/headwaters/food_calendar.png)
 
-**Case study:** [`portfolio/headwaters/index.html`](portfolio/headwaters/index.html)
-(open it in a browser) walks through the results for Headwaters Park downtown: what the figures show, how
+**Case study:** [Headwaters Park Bee Forage](https://jdkio.github.io/bee-forage-map/portfolio/headwaters/)
+(source in `portfolio/headwaters/`) walks through the results for Headwaters Park downtown: what the figures show, how
 the pipeline works, and the modeling decisions behind it.
 
 The model is a provisional, landscape-scale estimate. Food values are relative
