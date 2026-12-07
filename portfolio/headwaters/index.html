@@ -131,11 +131,11 @@ footer { border-top: 1px solid var(--rule); padding-top: 1.5rem; font-size: 0.9r
   <header>
     <p class="eyebrow">Landscape ecology · geospatial modeling</p>
     <h1>Can bees eat at Headwaters&nbsp;Park?</h1>
-    <p class="lede">A month-by-month estimate of the flower food that wild bees and honey bees can reach from a downtown Fort Wayne park, built from open satellite and map data, with the uncertainty kept visible.</p>
+    <p class="lede">I used public land-cover and map data to estimate how much nectar and pollen bees nesting at this downtown Fort Wayne park could reach each month. The summer answer depends on what’s flowering in the nearby lawns.</p>
     <p class="coords">Headwaters Park · 41.0852° N, 85.1398° W · where the St.&nbsp;Joseph and St.&nbsp;Marys rivers meet to form the Maumee · 2-mile study radius on a 10 m grid</p>
     <div class="facts">
       <div class="fact"><b>52%</b><span>of the ground within 250&nbsp;m is paved or roofed (measured)</span></div>
-      <div class="fact"><b>25%</b><span>of that 250&nbsp;m circle is river, which feeds no bees</span></div>
+      <div class="fact"><b>25%</b><span>of that 250&nbsp;m circle is river</span></div>
       <div class="fact"><b class="warn">Jul–Aug</b><span>small solitary bees fall below the food-desert line in the base scenario</span></div>
       <div class="fact"><b>Apr–May</b><span>the only months with ample food for every bee group in every scenario</span></div>
     </div>
@@ -143,30 +143,29 @@ footer { border-top: 1px solid var(--rule); padding-top: 1.5rem; font-size: 0.9r
 
   <section>
     <div class="col stack">
-      <p class="eyebrow">The question</p>
-      <h2>Is there enough flower food within flying distance, in every month?</h2>
-      <p>Bees don’t need flowers somewhere in the county. They need them within flying range of the nest, and in every month they are active. A small solitary bee forages within about 250&nbsp;m, a bumblebee about 750&nbsp;m and a honey bee about 1,500&nbsp;m. A park can look green and still sit inside a food desert if the blocks around it are pavement and mown turf.</p>
-      <p>The model estimates nectar and pollen for every 10&nbsp;m cell and month. It then weights flowers by distance from the nest for each bee group, following the Lonsdorf et&nbsp;al. (2009) approach used in the InVEST pollination model. It compares the result to a fixed food-desert line, so months and scenarios can be compared directly.</p>
+      <h2>How far away are the flowers?</h2>
+      <p>A park can look green on a map and still be surrounded by pavement, water and closely mown grass. To see how much that matters, I modeled three foraging distance scales: 250&nbsp;m for small solitary bees, 750&nbsp;m for bumblebees and 1,500&nbsp;m for honey bees. These are model settings, not flight limits. Flowers count less the farther they are from the nest.</p>
+      <p>I estimated nectar and pollen month by month on a 10&nbsp;m grid and weighted each cell by its distance from the park, following Lonsdorf et&nbsp;al. (2009), the approach used in the InVEST pollination model. The charts use the same comparison line for every month and scenario. Falling below it doesn’t predict whether bees will survive there.</p>
     </div>
   </section>
 
   <section>
     <figure>
       <div class="plate"><img src="food_calendar.png" alt="Food calendar for Headwaters Park. Top: a grid of months March to October for three bee groups, colored green for enough food, yellow for depends on lawn management, red for food desert. April and May are green for all groups; July and August are yellow; March and October are red. Bottom: food through the year as a multiple of the food-desert line, peaking in May at 1.6 times for small bees and 2.2 times for honey bees."></div>
-      <figcaption><b>Food calendar.</b> Each cell is the base-scenario food as a multiple of the food-desert line, using whichever of nectar or pollen is scarcer. The colors account for all three lawn scenarios. Shading in the lower chart spans the low to high lawn scenarios.</figcaption>
+      <figcaption><b>Food calendar.</b> The numbers show the base estimate relative to the comparison line, using whichever of nectar or pollen is scarcer. The colors show whether all three lawn scenarios are above the line (green), below it (red), or disagree (yellow). The shaded bands in the lower chart show the range across scenarios.</figcaption>
     </figure>
     <div class="two">
       <div class="stack">
         <h3>What the calendar shows</h3>
         <ul class="find">
-          <li><b>Spring is fine.</b> Street trees, maples and lawn weeds in bloom put every bee group above the line in April and May.</li>
+          <li><b>April and May are the strongest months.</b> In the model, spring blooms from trees and lawn weeds put every bee group above the line in both months.</li>
           <li><b>Midsummer depends on lawns.</b> From June to August the answer depends on how lawns and gardens are kept. Small bees fall to 0.9× the line in the base scenario.</li>
-          <li><b>September is a local gap.</b> Small bees and bumblebees are in a desert in every scenario, but the study area as a whole is not. That makes late summer the season to target here.</li>
+          <li><b>September is a gap near the park.</b> Small bees and bumblebees fall below the line in every scenario, even though September looks better across the wider study area.</li>
         </ul>
       </div>
       <div class="stack">
         <h3>Comparison with a residential site</h3>
-        <p>I ran the same pipeline on a low-density residential neighborhood in the same city, with 33% paving within 250&nbsp;m. Small bees there have 2.0–2.5× the food-desert line through the summer. Downtown, the same bees hover right at the line. Both runs use the same city and the same bloom curves, so paving is one likely contributor. A two-site comparison can’t isolate it from the other differences, such as river area and land-cover mix.</p>
+        <p>I ran the same model in a Fort Wayne residential neighborhood, where 33% of the area within 250&nbsp;m is paved. The summer estimate for small bees was 2.0–2.5× the comparison line, versus about 1× downtown. Paving might explain some of the difference, but the two sites also differ in how much water and what kinds of vegetation surround them.</p>
       </div>
     </div>
   </section>
@@ -174,10 +173,10 @@ footer { border-top: 1px solid var(--rule); padding-top: 1.5rem; font-size: 0.9r
   <section>
     <figure>
       <div class="plate"><img src="food_map.png" alt="Three circular maps of the 2-mile study area for low, base and high lawn scenarios. Green shades show food within 250 metres; an orange and red food-desert zone sits just south of the Headwaters Park star over the downtown core, shrinking from low to high scenario. Purple outlines mark meadow and wetland flower patches, mostly near the edges of the circle."></div>
-      <figcaption><b>Where the gap is.</b> June nectar within small-bee range (~250&nbsp;m) under each lawn scenario, all on one scale. The star marks the park. Rings show the three bee groups’ typical ranges. Purple outlines mark concentrated flower patches such as meadows, wetlands and flowering parkland. Roads © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> (ODbL); land cover and paving from USGS Annual NLCD; tree canopy from USFS.</figcaption>
+      <figcaption><b>Where the gap is.</b> All three maps use the same color scale for June nectar, modeled for small bees. The star marks the park. Rings show the three distances used by the model. Purple outlines mark concentrated flower patches such as meadows, wetlands and flowering parkland. Roads © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> (ODbL); land cover and paving from USGS Annual NLCD; tree canopy from USFS.</figcaption>
     </figure>
     <div class="col stack">
-      <p>The park sits on the north edge of a downtown food desert centered on the high-intensity core. The desert shrinks between the low and high scenarios but never disappears. The nearest concentrated flower patch is about 770&nbsp;m away. That is far past a small bee’s typical range, so the park’s own planting carries most of the weight for short-range bees.</p>
+      <p>The park sits just north of a downtown gap that shrinks when I assume more flowers in the lawns, but never disappears. The nearest concentrated flower patch the model identifies is about 770&nbsp;m away. The model gives it little weight for small bees nesting at the park, which makes it worth taking a closer look at what’s growing in the park itself.</p>
     </div>
   </section>
 
@@ -188,21 +187,20 @@ footer { border-top: 1px solid var(--rule); padding-top: 1.5rem; font-size: 0.9r
     </figure>
     <div class="two">
       <div class="stack">
-        <h3>Single beds don’t move the average</h3>
-        <p>One 20&nbsp;m² bed helps the bees nesting right beside it, but it barely changes food averaged over a 250&nbsp;m range. Even a bed in every nearby yard adds only about 0.05–0.07× in summer. Downtown simply has few yards. For a site like this, the bigger lever is likely converting larger areas of mown turf in the park to meadow, especially plants that bloom from August to October.</p>
+        <h3>One flower bed barely changes the estimate</h3>
+        <p>A 20&nbsp;m² bed might help bees nesting beside it, but it barely changes the estimate around the park. Even a bed in every nearby yard adds only about 0.05–0.07× in summer. There just aren’t many yards downtown. I’d test a larger planting in the park next, with flowers that bloom from August to October.</p>
       </div>
       <div class="stack">
-        <h3>The model knows where it is weakest</h3>
-        <p>The sensitivity panel ranks the guesses. How lawns are kept matters most: July moves from 0.7× to 1.2×, which crosses the food-desert line. Flowers in garden beds come second. Tree shade and street-tree bloom barely matter. This tells you what to measure next: a short neighborhood walk tallying weedy and tidy lawns, which the pipeline already accepts as a <code>survey</code> scenario.</p>
+        <h3>July depends on what’s flowering in the lawns</h3>
+        <p>Changing the lawn assumption moves July from 0.7× to 1.2×, enough to cross the line. None of the other assumptions I tested moved it as much. If I went back to check one thing, I’d walk the nearby blocks and note what’s blooming in the grass. The tool already has a place for those observations.</p>
       </div>
     </div>
   </section>
 
   <section>
     <div class="col stack">
-      <p class="eyebrow">How it works</p>
-      <h2>Five stages, each with an inspectable output</h2>
-      <p>The work is a single Python command-line tool. Each stage writes GeoTIFFs, preview images and an <code>info.json</code> recording its sources and settings, so any result can be traced back to the data that produced it.</p>
+      <h2>How I made the maps</h2>
+      <p>I built a Python command-line tool that saves maps and previews along the way, with sources and settings in an <code>info.json</code> file. If a result looks odd, I can go back and check the inputs without running the whole thing again.</p>
     </div>
     <ol class="pipe">
       <li><h3>Acquire</h3><p>Download and clip land cover, cropland, paving, tree canopy and OpenStreetMap roads and water. Downloads resume if interrupted, and requests to public servers are rate-limited.</p></li>
@@ -228,24 +226,23 @@ footer { border-top: 1px solid var(--rule); padding-top: 1.5rem; font-size: 0.9r
 
   <section>
     <div class="col stack">
-      <p class="eyebrow">Design decisions</p>
-      <h2>Choices that kept the model honest</h2>
+      <h2>What changed as I built the model</h2>
     </div>
     <div class="decisions">
       <div>
-        <h3>Ranges, not one number</h3>
-        <p>The least-known input is how lawns are kept, and residential land dominates a city. So the model runs low, base and high lawn scenarios and reports where they disagree. In the calendar, yellow means the answer depends on lawn management.</p>
+        <h3>A land-cover map can’t tell me what’s blooming</h3>
+        <p>I couldn’t tell from the available data which lawns were mostly grass and which had flowers. Rather than pick one assumption for every yard, I ran the model three ways and marked the months when that choice changed the result.</p>
       </div>
       <div>
         <h3>Fixed thresholds instead of percentiles</h3>
-        <p>Early versions set food-desert and patch cutoffs by percentile, so every map had deserts and adding flowers could never remove them. Worse, the median cutoff happened to equal the food level of low-density housing, so connectivity was decided by a tie. Fixed food levels made months, scenarios and sites directly comparable.</p>
+        <p>At first I marked the lowest-scoring areas on each map as gaps. That meant every map had gaps, even if adding flowers improved conditions everywhere. One cutoff also landed exactly on the score for low-density housing, so whether patches connected came down to how I handled ties. I switched to fixed cutoffs so I could compare months and scenarios.</p>
       </div>
       <div>
         <h3>Measured paving, without counting roads twice</h3>
         <p>Rasterizing OpenStreetMap roads at 10&nbsp;m turns a street into a 20–30&nbsp;m band of pavement that the satellite paving layer already measures. Food is computed from the land cover before roads are painted on, using the measured paving and canopy fractions.</p>
       </div>
       <div>
-        <h3>Skipping parcel-level image segmentation</h3>
+        <h3>Why I stopped trying to map individual yards</h3>
         <p>I tested SLIC, Felzenszwalb and watershed segmentation on 0.3&nbsp;m aerial imagery. Felzenszwalb worked best, but all three failed under leafless trees and shadows. I kept imagery for checking and spot corrections and modeled yards statistically, because the question is about landscape-scale food, not individual lawns.</p>
       </div>
     </div>
@@ -253,10 +250,8 @@ footer { border-top: 1px solid var(--rule); padding-top: 1.5rem; font-size: 0.9r
 
   <section>
     <div class="col stack">
-      <p class="eyebrow">Limits</p>
-      <h2>What this does and doesn’t claim</h2>
-      <p>Food values are relative units built from assumed bloom curves, not measured grams of nectar. The food-desert line is a fixed comparison point, not a prediction of colony survival. Satellite land cover is 30&nbsp;m, so the park’s own flower beds are below the map’s resolution and count as generic open space. The results are best read as patterns and as differences between scenarios and sites.</p>
-      <p class="note">Next steps: a lawn walk survey to replace the guessed scenarios, park-scale meadow conversion as a planting option, and a forager simulation for a fixed hive on top of the same seasonal food cube.</p>
+      <h2>The park’s flower beds are too small for the land-cover map</h2>
+      <p>The model runs on a 10&nbsp;m grid, but the satellite land-cover data is 30&nbsp;m. The park’s smaller flower beds show up as ordinary open space, not as beds with a known mix of flowers. The model uses relative scores, not measured amounts of nectar or pollen. Those scores let me compare seasons and places, but they can’t tell me how much nectar a particular bed produces.</p>
     </div>
   </section>
 
@@ -264,6 +259,6 @@ footer { border-top: 1px solid var(--rule); padding-top: 1.5rem; font-size: 0.9r
     <div class="chips">
       <span>Python</span><span>rasterio</span><span>GeoPandas</span><span>SciPy</span><span>pyosmium</span><span>Matplotlib</span><span>Leaflet</span><span>pytest</span>
     </div>
-    <p>About 2,600 lines of Python in one command-line tool. The same commands rebuild any site from a small config file.</p>
+    <p>To run the same analysis for another site, I change the location and settings in a small config file.</p>
   </footer>
 </main>
